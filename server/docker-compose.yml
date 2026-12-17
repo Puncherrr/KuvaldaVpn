@@ -1,0 +1,42 @@
+services:
+  api:
+    build: .
+    env_file:
+      - .env
+    environment:
+      DATABASE_PATH: /data/profiles.sqlite3
+      PROFILE_DIRECTORY: /profiles
+      HTTP_HOST: 0.0.0.0
+      HTTP_PORT: 8080
+    volumes:
+      - ./data:/data
+      - ./profiles:/profiles:ro
+    expose:
+      - "8080"
+    restart: unless-stopped
+    networks:
+      - vpn-api
+
+  caddy:
+    image: caddy:2
+    environment:
+      VPN_DOMAIN: ${VPN_DOMAIN}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    restart: unless-stopped
+    depends_on:
+      - api
+    networks:
+      - vpn-api
+
+volumes:
+  caddy-data:
+  caddy-config:
+
+networks:
+  vpn-api:
