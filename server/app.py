@@ -1,18 +1,33 @@
+import base64
 import hashlib
 import hmac
 import ipaddress
 import json
 import os
+import random
 import sqlite3
 import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from uuid import UUID
 
-MAX_PROFILE_BYTES = 64 * 1024
-MAX_PROFILE_FILES = 500
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import x25519
+
 MAX_REQUEST_BYTES = 4096
+WARP_REGISTRATION_URL = "https://api.cloudflareclient.com/v0a2158/reg"
+WARP_ENDPOINTS = [
+    "162.159.192.1:2408",
+    "162.159.193.1:2408",
+    "162.159.195.1:2408",
+    "188.114.96.1:2408",
+    "188.114.97.1:2408",
+    "188.114.98.1:2408",
+    "188.114.99.1:2408",
+]
 
 
 class ApiError(Exception):
@@ -31,7 +46,6 @@ def validate_installation_id(value):
 
 @dataclass(frozen=True)
 class Settings:
-    profile_directory: Path
     database_path: Path
     rate_limit_per_ip: int
     rate_limit_salt: bytes
@@ -41,42 +55,118 @@ class Settings:
         salt = os.environ.get("IP_HASH_SALT", "")
         if len(salt) < 32:
             raise ValueError("IP_HASH_SALT must be at least 32 characters.")
-        rate_limit = int(os.environ.get("MAX_NEW_PROFILES_PER_IP_PER_DAY", "8"))
+        rate_limit = int(os.environ.get("MAX_NEW_PROFILES_PER_IP_PER_DAY", "200"))
         if rate_limit < 1:
             raise ValueError("MAX_NEW_PROFILES_PER_IP_PER_DAY must be positive.")
         return cls(
-            profile_directory=Path(os.environ.get("PROFILE_DIRECTORY", "/profiles")),
             database_path=Path(os.environ.get("DATABASE_PATH", "/data/profiles.sqlite3")),
             rate_limit_per_ip=rate_limit,
             rate_limit_salt=salt.encode("utf-8"),
         )
 
 
+def generate_warp_awg_config():
+    private_key = x25519.X25519PrivateKey.generate()
+    public_key = private_key.public_key()
+    private_key_b64 = base64.b64encode(private_key.private_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PrivateFormat.Raw,
+        encryption_algorithm=serialization.NoEncryption(),
+    )).decode("ascii")
+    public_key_b64 = base64.b64encode(public_key.public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )).decode("ascii")
+
+    request_body = json.dumps({
+        "key": public_key_b64,
+        "install_id": "",
+        "fcm_token": "",
+        "tos": "2026-01-01T00:00:00.000Z",
+        "model": "Android",
+        "type": "Android",
+        "locale": "en_US",
+    }).encode("utf-8")
+    request = urllib.request.Request(
+        WARP_REGISTRATION_URL,
+        data=request_body,
+        method="POST",
+        headers={
+            "User-Agent": "okhttp/3.12.1",
+            "CF-Client-Version": "a-6.10-2158",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except (
+        urllib.error.URLError,
+        urllib.error.HTTPError,
+        TimeoutError,
+        json.JSONDecodeError,
+    ) as error:
+        raise ApiError(503, "Cloudflare WARP registration failed.") from error
+
+    try:
+        v4 = payload["config"]["interface"]["addresses"]["v4"]
+        v6 = payload["config"]["interface"]["addresses"]["v6"]
+        peer_public_key = payload["config"]["peers"][0]["public_key"]
+    except (KeyError, IndexError, TypeError):
+        raise ApiError(503, "Cloudflare WARP returned an invalid configuration.") from None
+
+    if not all(isinstance(value, str) and value.strip()
+               for value in (v4, v6, peer_public_key)):
+        raise ApiError(503, "Cloudflare WARP returned an invalid configuration.")
+
+    endpoint = random.choice(WARP_ENDPOINTS)
+    return (
+        "[Interface]\n"
+        f"PrivateKey = {private_key_b64}\n"
+        f"Address = {v4}/32, {v6}/128\n"
+        "DNS = 1.1.1.1, 1.0.0.1\n"
+        "MTU = 1240\n"
+        "Jc = 6\n"
+        "Jmin = 40\n"
+        "Jmax = 70\n"
+        "S1 = 0\n"
+        "S2 = 0\n"
+        "H1 = 1\n"
+        "H2 = 2\n"
+        "H3 = 3\n"
+        "H4 = 4\n"
+        "\n"
+        "[Peer]\n"
+        f"PublicKey = {peer_public_key}\n"
+        "AllowedIPs = 0.0.0.0/0, ::/0\n"
+        f"Endpoint = {endpoint}\n"
+        "PersistentKeepalive = 25\n"
+    )
+
+
 class Provisioner:
-    def __init__(self, settings, database_path=None, profile_directory=None):
+    def __init__(self, settings, database_path=None):
         self.settings = settings
         self.database_path = database_path or settings.database_path
-        self.profile_directory = profile_directory or settings.profile_directory
         self.database_path.parent.mkdir(parents=True, exist_ok=True)
-        self.profile_directory.mkdir(parents=True, exist_ok=True)
         connection = self._connect()
         try:
             connection.execute(
                 """
-                CREATE TABLE IF NOT EXISTS profiles (
-                    profile_id TEXT PRIMARY KEY,
+                CREATE TABLE IF NOT EXISTS assignments (
+                    installation_id TEXT PRIMARY KEY,
+                    source_hash TEXT NOT NULL,
                     config TEXT NOT NULL,
-                    added_at INTEGER NOT NULL
+                    assigned_at INTEGER NOT NULL
                 )
                 """)
             connection.execute(
                 """
-                CREATE TABLE IF NOT EXISTS assignments (
-                    installation_id TEXT PRIMARY KEY,
-                    profile_id TEXT NOT NULL UNIQUE,
+                CREATE TABLE IF NOT EXISTS profile_issuances (
+                    issuance_id INTEGER PRIMARY KEY AUTOINCREMENT,
                     source_hash TEXT NOT NULL,
-                    assigned_at INTEGER NOT NULL,
-                    FOREIGN KEY (profile_id) REFERENCES profiles(profile_id)
+                    issued_at INTEGER NOT NULL
                 )
                 """)
             connection.commit()
@@ -86,7 +176,6 @@ class Provisioner:
     def _connect(self):
         connection = sqlite3.connect(self.database_path, timeout=10)
         connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA foreign_keys = ON")
         return connection
 
     def _source_hash(self, source_ip):
@@ -96,92 +185,56 @@ class Provisioner:
             hashlib.sha256,
         ).hexdigest()
 
-    def _read_profiles(self):
-        profiles = {}
-        try:
-            paths = sorted(self.profile_directory.iterdir())
-            config_paths = [
-                path for path in paths
-                if path.suffix.lower() == ".conf" and not path.is_symlink()
-            ]
-            if len(config_paths) > MAX_PROFILE_FILES:
-                raise ApiError(503, "The VPN profile pool exceeds its file limit.")
-            for path in config_paths:
-                if not path.is_file():
-                    continue
-                if path.stat().st_size > MAX_PROFILE_BYTES:
-                    raise ApiError(503, "A VPN profile exceeds the size limit.")
-                content = path.read_bytes().decode("utf-8")
-                if not content.strip():
-                    raise ApiError(503, "A VPN profile is empty.")
-                profile_id = hashlib.sha256(content.encode("utf-8")).hexdigest()
-                profiles[profile_id] = content
-        except ApiError:
-            raise
-        except (OSError, UnicodeDecodeError):
-            raise ApiError(503, "The VPN profile pool could not be read.") from None
-        return profiles
-
-    def _sync_profile_pool(self, connection, profiles, now):
-        for profile_id, content in profiles.items():
-            connection.execute(
-                "INSERT OR IGNORE INTO profiles (profile_id, config, added_at) "
-                "VALUES (?, ?, ?)",
-                (profile_id, content, now),
-            )
-
-        if profiles:
-            placeholders = ",".join("?" for _ in profiles)
-            connection.execute(
-                "DELETE FROM profiles WHERE profile_id NOT IN (" + placeholders + ") "
-                "AND profile_id NOT IN (SELECT profile_id FROM assignments)",
-                tuple(profiles),
-            )
-        else:
-            connection.execute(
-                "DELETE FROM profiles WHERE profile_id NOT IN "
-                "(SELECT profile_id FROM assignments)")
-
-    def provision(self, installation_id, source_ip, now=None):
+    def provision(self, installation_id, source_ip, force_refresh=False, now=None):
         installation_id = validate_installation_id(installation_id)
         source_hash = self._source_hash(source_ip)
         now = int(now if now is not None else time.time())
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
-            profiles = self._read_profiles()
-            self._sync_profile_pool(connection, profiles, now)
-            existing = connection.execute(
-                "SELECT profiles.config FROM assignments "
-                "JOIN profiles USING (profile_id) WHERE installation_id = ?",
-                (installation_id,),
-            ).fetchone()
+            connection.execute(
+                "DELETE FROM profile_issuances WHERE issued_at < ?",
+                (now - 86400,),
+            )
+            if force_refresh:
+                existing = None
+            else:
+                existing = connection.execute(
+                    "SELECT config FROM assignments WHERE installation_id = ?",
+                    (installation_id,),
+                ).fetchone()
             if existing:
                 profile = existing["config"]
                 status = 200
             else:
                 recent_count = connection.execute(
-                    "SELECT COUNT(*) FROM assignments "
-                    "WHERE source_hash = ? AND assigned_at >= ?",
+                    "SELECT COUNT(*) FROM profile_issuances "
+                    "WHERE source_hash = ? AND issued_at >= ?",
                     (source_hash, now - 86400),
                 ).fetchone()[0]
                 if recent_count >= self.settings.rate_limit_per_ip:
-                    raise ApiError(429, "Too many new VPN profiles from this network.")
+                    raise ApiError(429, "Too many new WARP profiles from this network.")
 
-                available = connection.execute(
-                    "SELECT profile_id, config FROM profiles "
-                    "WHERE profile_id NOT IN (SELECT profile_id FROM assignments) "
-                    "ORDER BY added_at, profile_id LIMIT 1",
-                ).fetchone()
-                if not available:
-                    raise ApiError(503, "No VPN profiles are available.")
+                profile = generate_warp_awg_config()
+                if force_refresh:
+                    connection.execute(
+                        "DELETE FROM assignments WHERE installation_id = ?",
+                        (installation_id,),
+                    )
                 connection.execute(
                     "INSERT INTO assignments "
-                    "(installation_id, profile_id, source_hash, assigned_at) "
-                    "VALUES (?, ?, ?, ?)",
-                    (installation_id, available["profile_id"], source_hash, now),
+                    "(installation_id, source_hash, config, assigned_at) "
+                    "VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(installation_id) DO UPDATE SET "
+                    "source_hash = excluded.source_hash, "
+                    "config = excluded.config, "
+                    "assigned_at = excluded.assigned_at",
+                    (installation_id, source_hash, profile, now),
                 )
-                profile = available["config"]
+                connection.execute(
+                    "INSERT INTO profile_issuances (source_hash, issued_at) VALUES (?, ?)",
+                    (source_hash, now),
+                )
                 status = 201
             connection.commit()
         except ApiError:
@@ -189,7 +242,7 @@ class Provisioner:
             raise
         except sqlite3.IntegrityError:
             connection.rollback()
-            raise ApiError(503, "The VPN profile could not be assigned.") from None
+            raise ApiError(503, "The WARP profile could not be assigned.") from None
         except sqlite3.Error:
             connection.rollback()
             raise ApiError(503, "The VPN service could not access its database.") from None
@@ -248,9 +301,13 @@ def create_handler(provisioner):
                 return
             try:
                 payload = self.read_json()
+                force_refresh = payload.get("forceRefresh", False)
+                if not isinstance(force_refresh, bool):
+                    raise ApiError(400, "forceRefresh must be a boolean.")
                 status, profile = provisioner.provision(
                     payload.get("installationId"),
                     client_ip_from_request(self),
+                    force_refresh=force_refresh,
                 )
                 self.send_json(status, profile)
             except ApiError as error:

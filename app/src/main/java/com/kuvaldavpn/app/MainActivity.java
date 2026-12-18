@@ -21,6 +21,11 @@ import org.amnezia.awg.config.Config;
 
 import org.json.JSONException;
 import org.json.JSONObject;
+import com.startapp.sdk.adsbase.Ad;
+import com.startapp.sdk.adsbase.StartAppAd;
+import com.startapp.sdk.adsbase.StartAppSDK;
+import com.startapp.sdk.adsbase.adlisteners.AdDisplayListener;
+import com.startapp.sdk.adsbase.adlisteners.VideoListener;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -281,7 +286,7 @@ public final class MainActivity extends Activity {
 
     private Config fetchAndSaveProfile(final String installationId)
             throws IOException, JSONException, BadConfigException {
-        final JSONObject response = requestProfile(installationId);
+        final JSONObject response = requestProfile(installationId, false);
         final String profile = response.getString("profile");
         if (profile.trim().isEmpty()) {
             throw new IOException("VPN API вернул пустой профиль.");
@@ -304,7 +309,20 @@ public final class MainActivity extends Activity {
         return installationId;
     }
 
-    private JSONObject requestProfile(final String installationId)
+    private Config fetchAndSaveProfile(final String installationId, final boolean forceRefresh)
+            throws IOException, JSONException, BadConfigException {
+        final JSONObject response = requestProfile(installationId, forceRefresh);
+        final String profile = response.getString("profile");
+        if (profile.trim().isEmpty()) {
+            throw new IOException("VPN API вернул пустой профиль.");
+        }
+        final Config config = parseProfile(profile.getBytes(StandardCharsets.UTF_8));
+        saveProfile(profile);
+        return config;
+    }
+
+    private JSONObject requestProfile(final String installationId,
+                                      final boolean forceRefresh)
             throws IOException, JSONException {
         String apiBaseUrl = BuildConfig.VPN_API_BASE_URL.trim();
         while (apiBaseUrl.endsWith("/")) {
@@ -326,6 +344,7 @@ public final class MainActivity extends Activity {
 
         final JSONObject request = new JSONObject();
         request.put("installationId", installationId);
+        request.put("forceRefresh", forceRefresh);
         try {
             try (OutputStream output = connection.getOutputStream()) {
                 output.write(request.toString().getBytes(StandardCharsets.UTF_8));
@@ -407,13 +426,8 @@ public final class MainActivity extends Activity {
                 Files.deleteIfExists(profileFile().toPath());
                 Files.deleteIfExists(new File(getFilesDir(), TEMP_PROFILE_FILE).toPath());
 
-                final String installationId = UUID.randomUUID().toString();
-                final SharedPreferences preferences =
-                        getSharedPreferences(PREFERENCES_FILE, MODE_PRIVATE);
-                if (!preferences.edit().putString(INSTALLATION_ID_KEY, installationId).commit()) {
-                    throw new IOException("Не удалось сохранить ID установки приложения.");
-                }
-                final Config config = fetchAndSaveProfile(installationId);
+                final String installationId = getOrCreateInstallationId();
+                final Config config = fetchAndSaveProfile(installationId, true);
                 currentBackend.setState(TUNNEL, Tunnel.State.UP, config);
                 ensureSessionActive();
                 runOnUiThread(() -> {
@@ -583,35 +597,103 @@ public final class MainActivity extends Activity {
 
     private final class AdManager {
         private Activity activity;
+        private StartAppAd connectAd;
+        private StartAppAd rewardedAd;
+        private boolean completeDelivered;
 
         private void init(final Activity activity) {
             this.activity = activity;
+            StartAppSDK.init(activity, "211277514", false);
+            StartAppAd.disableSplash();
         }
 
         private void preloadAds() {
-            // The advertising SDK is not configured yet.
+            if (activity == null || connected) {
+                return;
+            }
+            try {
+                connectAd = new StartAppAd(activity);
+                rewardedAd = new StartAppAd(activity);
+                connectAd.loadAd(StartAppAd.AdMode.AUTOMATIC);
+                rewardedAd.loadAd(StartAppAd.AdMode.REWARDED_VIDEO);
+            } catch (Exception exception) {
+                Toast.makeText(activity, "Не удалось предварительно загрузить рекламу.",
+                        Toast.LENGTH_SHORT).show();
+            }
         }
 
         private void showConnectInterstitial(final Runnable onComplete) {
-            if (BuildConfig.DEBUG) {
+            if (connectAd == null || !connectAd.isReady()) {
                 onComplete.run();
-            } else {
-                showSdkUnavailable();
+                preloadAds();
+                return;
             }
+
+            completeDelivered = false;
+            connectAd.showAd(new AdDisplayListener() {
+                @Override
+                public void adHidden(final Ad ad) {
+                    completeOnce(onComplete);
+                    preloadAds();
+                }
+
+                @Override
+                public void adDisplayed(final Ad ad) {
+                }
+
+                @Override
+                public void adClicked(final Ad ad) {
+                }
+
+                @Override
+                public void adNotDisplayed(final Ad ad) {
+                    completeOnce(onComplete);
+                    preloadAds();
+                }
+            });
         }
 
         private void showRewardedVideo(final Runnable onReward) {
-            if (BuildConfig.DEBUG) {
+            if (rewardedAd == null || !rewardedAd.isReady()) {
                 onReward.run();
-            } else {
-                showSdkUnavailable();
+                preloadAds();
+                return;
             }
+
+            rewardedAd.setVideoListener(new VideoListener() {
+                @Override
+                public void onVideoCompleted() {
+                    onReward.run();
+                    if (activity != null) {
+                        activity.runOnUiThread(() -> preloadAds());
+                    }
+                }
+            });
+            rewardedAd.showAd(new AdDisplayListener() {
+                @Override
+                public void adHidden(final Ad ad) {
+                    preloadAds();
+                }
+
+                @Override
+                public void adDisplayed(final Ad ad) {
+                }
+
+                @Override
+                public void adClicked(final Ad ad) {
+                }
+
+                @Override
+                public void adNotDisplayed(final Ad ad) {
+                    preloadAds();
+                }
+            });
         }
 
-        private void showSdkUnavailable() {
-            if (activity != null) {
-                Toast.makeText(activity, "Рекламный SDK ещё не настроен.",
-                        Toast.LENGTH_SHORT).show();
+        private void completeOnce(final Runnable onComplete) {
+            if (!completeDelivered) {
+                completeDelivered = true;
+                onComplete.run();
             }
         }
     }
