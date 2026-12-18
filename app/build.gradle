@@ -1,0 +1,33 @@
+plugins {
+    id "com.android.application"
+}
+
+android {
+    namespace "com.kuvaldavpn.app"
+    compileSdk 36
+
+    defaultConfig {
+        applicationId "com.kuvaldavpn.app"
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName "1.0"
+        def vpnApiBaseUrl = providers.gradleProperty("vpnApiBaseUrl")
+                .getOrElse("https://vpn.example.invalid")
+        buildConfigField "String", "VPN_API_BASE_URL", "\"${vpnApiBaseUrl}\""
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation project(":awg-tunnel")
+    implementation 'com.startapp:inapp-sdk:5.+'
+}

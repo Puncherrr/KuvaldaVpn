@@ -1,0 +1,108 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from uuid import uuid4
+
+import app
+
+
+def settings(directory, rate_limit=2):
+    root = Path(directory)
+    return app.Settings(
+        database_path=root / "profiles.sqlite3",
+        rate_limit_per_ip=rate_limit,
+        rate_limit_salt=b"test salt with enough entropy",
+    )
+
+
+class ProvisionerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.settings = settings(self.temp_dir.name)
+        self.provisioner = app.Provisioner(self.settings)
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    @patch("app.generate_warp_awg_config", return_value="[Interface]\nPrivateKey = first\n")
+    def test_same_installation_returns_saved_profile(self, generate):
+        installation_id = str(uuid4())
+
+        first_status, first = self.provisioner.provision(
+            installation_id, "192.0.2.1", now=100000)
+        second_status, second = self.provisioner.provision(
+            installation_id, "192.0.2.1", now=100001)
+
+        self.assertEqual(first_status, 201)
+        self.assertEqual(second_status, 200)
+        self.assertEqual(first["profile"], second["profile"])
+        generate.assert_called_once_with()
+
+    @patch("app.generate_warp_awg_config",
+           side_effect=["[Interface]\nPrivateKey = first\n",
+                        "[Interface]\nPrivateKey = refreshed\n"])
+    def test_force_refresh_replaces_saved_profile(self, generate):
+        installation_id = str(uuid4())
+        self.provisioner.provision(
+            installation_id, "192.0.2.1", now=100000)
+
+        status, refreshed = self.provisioner.provision(
+            installation_id, "192.0.2.1", force_refresh=True, now=100001)
+
+        self.assertEqual(status, 201)
+        self.assertIn("refreshed", refreshed["profile"])
+        self.assertEqual(generate.call_count, 2)
+
+    @patch("app.generate_warp_awg_config",
+           side_effect=["profile one", "profile two", "profile three"])
+    def test_force_refresh_cannot_bypass_daily_issue_limit(self, generate):
+        installation_id = str(uuid4())
+        self.provisioner.provision(
+            installation_id, "192.0.2.1", now=100000)
+        self.provisioner.provision(
+            installation_id, "192.0.2.1", force_refresh=True, now=100001)
+
+        with self.assertRaises(app.ApiError) as error:
+            self.provisioner.provision(
+                installation_id, "192.0.2.1", force_refresh=True, now=100002)
+
+        self.assertEqual(error.exception.status, 429)
+        status, saved = self.provisioner.provision(
+            installation_id, "192.0.2.1", now=100003)
+        self.assertEqual(status, 200)
+        self.assertEqual(saved["profile"], "profile two")
+        self.assertEqual(generate.call_count, 2)
+
+    @patch("app.generate_warp_awg_config",
+           side_effect=["[Interface]\nPrivateKey = first\n",
+                        "[Interface]\nPrivateKey = second\n"])
+    def test_different_installations_get_different_profiles(self, generate):
+        _, first = self.provisioner.provision(
+            str(uuid4()), "192.0.2.1", now=100000)
+        _, second = self.provisioner.provision(
+            str(uuid4()), "192.0.2.2", now=100001)
+
+        self.assertNotEqual(first["profile"], second["profile"])
+        self.assertEqual(generate.call_count, 2)
+
+    @patch("app.generate_warp_awg_config",
+           side_effect=["profile one", "profile two", "profile three"])
+    def test_rate_limit_applies_to_new_profiles(self, generate):
+        self.provisioner.provision(str(uuid4()), "192.0.2.3", now=100000)
+        self.provisioner.provision(str(uuid4()), "192.0.2.3", now=100001)
+
+        with self.assertRaises(app.ApiError) as error:
+            self.provisioner.provision(str(uuid4()), "192.0.2.3", now=100002)
+
+        self.assertEqual(error.exception.status, 429)
+
+    def test_invalid_installation_id_is_rejected(self):
+        with self.assertRaises(app.ApiError) as error:
+            self.provisioner.provision("not-a-uuid", "192.0.2.5", now=100000)
+
+        self.assertEqual(error.exception.status, 400)
+
+
+if __name__ == "__main__":
+    unittest.main()

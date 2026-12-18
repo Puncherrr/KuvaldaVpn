@@ -1,0 +1,8 @@
+.gradle/
+local.properties
+**/build/
+.idea/
+server/.env
+server/data/
+__pycache__/
+*.py[cod]
