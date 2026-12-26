@@ -111,20 +111,19 @@ def generate_warp_awg_config():
 
     try:
         v4 = payload["config"]["interface"]["addresses"]["v4"]
-        v6 = payload["config"]["interface"]["addresses"]["v6"]
         peer_public_key = payload["config"]["peers"][0]["public_key"]
     except (KeyError, IndexError, TypeError):
         raise ApiError(503, "Cloudflare WARP returned an invalid configuration.") from None
 
     if not all(isinstance(value, str) and value.strip()
-               for value in (v4, v6, peer_public_key)):
+               for value in (v4, peer_public_key)):
         raise ApiError(503, "Cloudflare WARP returned an invalid configuration.")
 
     endpoint = random.choice(WARP_ENDPOINTS)
     return (
         "[Interface]\n"
         f"PrivateKey = {private_key_b64}\n"
-        f"Address = {v4}/32, {v6}/128\n"
+        f"Address = {v4}/32\n"
         "DNS = 1.1.1.1, 1.0.0.1\n"
         "MTU = 1240\n"
         "Jc = 6\n"
@@ -139,7 +138,7 @@ def generate_warp_awg_config():
         "\n"
         "[Peer]\n"
         f"PublicKey = {peer_public_key}\n"
-        "AllowedIPs = 0.0.0.0/0, ::/0\n"
+        "AllowedIPs = 0.0.0.0/0\n"
         f"Endpoint = {endpoint}\n"
         "PersistentKeepalive = 25\n"
     )

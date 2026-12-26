@@ -1,3 +1,5 @@
+import io
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -5,6 +7,26 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import app
+
+
+class WarpConfigTests(unittest.TestCase):
+    @patch("app.urllib.request.urlopen")
+    def test_generated_config_does_not_require_or_include_ipv6(self, urlopen):
+        response = {
+            "config": {
+                "interface": {"addresses": {"v4": "172.16.0.2"}},
+                "peers": [{"public_key": "warp-public-key"}],
+            }
+        }
+        urlopen.return_value.__enter__.return_value = io.BytesIO(
+            json.dumps(response).encode("utf-8"))
+
+        profile = app.generate_warp_awg_config()
+
+        self.assertIn("Address = 172.16.0.2/32\n", profile)
+        self.assertIn("AllowedIPs = 0.0.0.0/0\n", profile)
+        self.assertNotIn("::/0", profile)
+        self.assertNotIn("/128", profile)
 
 
 def settings(directory, rate_limit=2):
