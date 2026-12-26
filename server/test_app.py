@@ -10,8 +10,10 @@ import app
 
 
 class WarpConfigTests(unittest.TestCase):
+    @patch("app.random.choice", return_value="162.159.192.1:500")
     @patch("app.urllib.request.urlopen")
-    def test_generated_config_does_not_require_or_include_ipv6(self, urlopen):
+    def test_generated_config_has_ipv4_awg_settings_and_alternative_endpoint(
+            self, urlopen, choose_endpoint):
         response = {
             "config": {
                 "interface": {"addresses": {"v4": "172.16.0.2"}},
@@ -29,6 +31,26 @@ class WarpConfigTests(unittest.TestCase):
         self.assertNotIn("1.0.0.1", profile)
         self.assertNotIn("::/0", profile)
         self.assertNotIn("/128", profile)
+        self.assertIn("MTU = 1240\n", profile)
+        self.assertIn("Jc = 8\n", profile)
+        self.assertIn("Jmin = 50\n", profile)
+        self.assertIn("Jmax = 100\n", profile)
+        self.assertIn("S1 = 0\nS2 = 0\n", profile)
+        self.assertIn("H1 = 1\nH2 = 2\nH3 = 3\nH4 = 4\n", profile)
+        self.assertIn("Endpoint = 162.159.192.1:500\n", profile)
+        choose_endpoint.assert_called_once_with(app.WARP_ENDPOINTS)
+        self.assertEqual(app.WARP_ENDPOINTS, [
+            "162.159.192.1:500",
+            "162.159.192.1:1701",
+            "162.159.192.1:4500",
+            "162.159.193.1:854",
+            "162.159.195.1:908",
+            "188.114.96.1:500",
+            "188.114.96.1:4500",
+            "188.114.97.1:1070",
+            "188.114.98.1:2371",
+            "188.114.99.1:3854",
+        ])
 
 
 def settings(directory, rate_limit=2):
