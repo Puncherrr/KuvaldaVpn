@@ -124,7 +124,7 @@ def generate_warp_awg_config():
         "[Interface]\n"
         f"PrivateKey = {private_key_b64}\n"
         f"Address = {v4}/32\n"
-        "DNS = 1.1.1.1, 1.0.0.1\n"
+        "DNS = 1.1.1.1\n"
         "MTU = 1240\n"
         "Jc = 6\n"
         "Jmin = 40\n"

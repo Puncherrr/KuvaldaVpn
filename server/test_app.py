@@ -24,7 +24,9 @@ class WarpConfigTests(unittest.TestCase):
         profile = app.generate_warp_awg_config()
 
         self.assertIn("Address = 172.16.0.2/32\n", profile)
+        self.assertIn("DNS = 1.1.1.1\n", profile)
         self.assertIn("AllowedIPs = 0.0.0.0/0\n", profile)
+        self.assertNotIn("1.0.0.1", profile)
         self.assertNotIn("::/0", profile)
         self.assertNotIn("/128", profile)
 
