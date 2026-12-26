@@ -600,10 +600,12 @@ public final class MainActivity extends Activity {
         private StartAppAd connectAd;
         private StartAppAd rewardedAd;
         private boolean completeDelivered;
+        private boolean connectWaitPending;
 
         private void init(final Activity activity) {
             this.activity = activity;
             StartAppSDK.init(activity, "211277514", false);
+            StartAppSDK.setTestAdsEnabled(BuildConfig.DEBUG);
             StartAppAd.disableSplash();
         }
 
@@ -623,14 +625,35 @@ public final class MainActivity extends Activity {
         }
 
         private void showConnectInterstitial(final Runnable onComplete) {
-            if (connectAd == null || !connectAd.isReady()) {
-                onComplete.run();
-                preloadAds();
+            if (connectWaitPending) {
                 return;
             }
+            if (connectAd != null && connectAd.isReady()) {
+                showReadyConnectAd(onComplete);
+                return;
+            }
+            if (BuildConfig.DEBUG && activity != null) {
+                connectWaitPending = true;
+                statusText.setText("Загружается тестовая реклама...");
+                handler.postDelayed(() -> {
+                    connectWaitPending = false;
+                    if (connectAd != null && connectAd.isReady()) {
+                        showReadyConnectAd(onComplete);
+                    } else {
+                        statusText.setText("Реклама не загрузилась; продолжаем подключение...");
+                        onComplete.run();
+                        preloadAds();
+                    }
+                }, 2000);
+                return;
+            }
+            onComplete.run();
+            preloadAds();
+        }
 
+        private void showReadyConnectAd(final Runnable onComplete) {
             completeDelivered = false;
-            connectAd.showAd(new AdDisplayListener() {
+            final boolean displayed = connectAd.showAd(new AdDisplayListener() {
                 @Override
                 public void adHidden(final Ad ad) {
                     completeOnce(onComplete);
@@ -651,6 +674,10 @@ public final class MainActivity extends Activity {
                     preloadAds();
                 }
             });
+            if (!displayed) {
+                completeOnce(onComplete);
+                preloadAds();
+            }
         }
 
         private void showRewardedVideo(final Runnable onReward) {
