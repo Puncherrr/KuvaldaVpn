@@ -19,18 +19,16 @@ from cryptography.hazmat.primitives.asymmetric import x25519
 
 MAX_REQUEST_BYTES = 4096
 WARP_REGISTRATION_URL = "https://api.cloudflareclient.com/v0a2158/reg"
-WARP_ENDPOINTS = [
-    "162.159.192.1:500",
-    "162.159.192.1:1701",
-    "162.159.192.1:4500",
-    "162.159.193.1:854",
-    "162.159.195.1:908",
-    "188.114.96.1:500",
-    "188.114.96.1:4500",
-    "188.114.97.1:1070",
-    "188.114.98.1:2371",
-    "188.114.99.1:3854",
+WARP_ENDPOINT_PREFIXES = [
+    "162.159.192",
+    "162.159.193",
+    "162.159.195",
+    "188.114.96",
+    "188.114.97",
+    "188.114.98",
+    "188.114.99",
 ]
+WARP_ENDPOINT_PORTS = [500, 1701, 4500, 854, 908, 1070, 2371, 3854]
 
 
 class ApiError(Exception):
@@ -122,16 +120,20 @@ def generate_warp_awg_config():
                for value in (v4, peer_public_key)):
         raise ApiError(503, "Cloudflare WARP returned an invalid configuration.")
 
-    endpoint = random.choice(WARP_ENDPOINTS)
+    endpoint = "{}.{}:{}".format(
+        random.choice(WARP_ENDPOINT_PREFIXES),
+        random.randint(2, 250),
+        random.choice(WARP_ENDPOINT_PORTS),
+    )
     return (
         "[Interface]\n"
         f"PrivateKey = {private_key_b64}\n"
         f"Address = {v4}/32\n"
         "DNS = 1.1.1.1\n"
-        "MTU = 1240\n"
-        "Jc = 8\n"
-        "Jmin = 50\n"
-        "Jmax = 100\n"
+        "MTU = 1360\n"
+        "Jc = 4\n"
+        "Jmin = 30\n"
+        "Jmax = 60\n"
         "S1 = 0\n"
         "S2 = 0\n"
         "H1 = 1\n"
