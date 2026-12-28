@@ -2,6 +2,16 @@ plugins {
     id "com.android.application"
 }
 
+def releaseSigningEnv = [
+    keystorePath: System.getenv("RELEASE_KEYSTORE_PATH"),
+    keystorePassword: System.getenv("RELEASE_KEYSTORE_PASSWORD"),
+    keyAlias: System.getenv("RELEASE_KEY_ALIAS"),
+    keyPassword: System.getenv("RELEASE_KEY_PASSWORD")
+]
+def releaseSigningConfigured = releaseSigningEnv.values().every {
+    it != null && !it.trim().isEmpty()
+}
+
 android {
     namespace "com.kuvaldavpn.app"
     compileSdk 36
@@ -21,9 +31,40 @@ android {
         buildConfig true
     }
 
+    signingConfigs {
+        release {
+            if (releaseSigningConfigured) {
+                storeFile file(releaseSigningEnv.keystorePath)
+                storePassword releaseSigningEnv.keystorePassword
+                keyAlias releaseSigningEnv.keyAlias
+                keyPassword releaseSigningEnv.keyPassword
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            if (releaseSigningConfigured) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+tasks.configureEach { task ->
+    if (["assembleRelease", "bundleRelease"].contains(task.name)) {
+        task.doFirst {
+            if (!releaseSigningConfigured) {
+                throw new GradleException(
+                        "Set RELEASE_KEYSTORE_PATH, RELEASE_KEYSTORE_PASSWORD, "
+                                + "RELEASE_KEY_ALIAS, and RELEASE_KEY_PASSWORD to build release artifacts.")
+            }
+        }
     }
 }
 

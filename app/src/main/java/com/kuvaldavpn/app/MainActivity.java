@@ -190,6 +190,7 @@ public final class MainActivity extends Activity {
             }
             if (connected) {
                 updateSessionCountdown();
+                adManager.preloadAds();
             } else {
                 handler.removeCallbacks(sessionTicker);
                 if (timerText != null) {
@@ -540,6 +541,7 @@ public final class MainActivity extends Activity {
                     connectionError = null;
                     sessionExpirationDisconnectPending = false;
                     setBusy(false, "Подключено");
+                    adManager.preloadAds();
                     renderControls();
                 });
             } catch (Exception exception) {
@@ -862,6 +864,9 @@ public final class MainActivity extends Activity {
 
     private void applyTunnelState(final Tunnel.State state) {
         connected = state == Tunnel.State.UP;
+        if (connected) {
+            adManager.preloadAds();
+        }
         if (!connected) {
             handler.removeCallbacks(sessionTicker);
             sessionExpirationDisconnectPending = false;

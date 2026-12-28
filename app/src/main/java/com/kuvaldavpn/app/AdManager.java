@@ -11,6 +11,8 @@ import com.startapp.sdk.adsbase.adlisteners.AdEventListener;
 import com.startapp.sdk.adsbase.adlisteners.AdDisplayListener;
 import com.startapp.sdk.adsbase.adlisteners.VideoListener;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
@@ -25,6 +27,14 @@ final class AdManager {
     private boolean initialized;
     private boolean connectAdPending;
     private boolean rewardedAdPending;
+    private boolean connectAdLoading;
+    private boolean rewardedAdLoading;
+    private int connectAdLoadAttempt;
+    private int rewardedAdLoadAttempt;
+    private Runnable connectAdLoadTimeout;
+    private Runnable rewardedAdLoadTimeout;
+    private final List<Runnable> connectAdLoadCallbacks = new ArrayList<>();
+    private final List<Runnable> rewardedAdLoadCallbacks = new ArrayList<>();
     private String initializationError;
     private Consumer<String> debugStatusListener;
 
@@ -33,7 +43,7 @@ final class AdManager {
         this.debugStatusListener = debugStatusListener;
         try {
             StartAppSDK.init(activity, "211277514", false);
-            StartAppSDK.setTestAdsEnabled(true);
+            StartAppSDK.setTestAdsEnabled(BuildConfig.DEBUG);
             StartAppAd.disableSplash();
             initialized = true;
             initializationError = null;
@@ -54,37 +64,157 @@ final class AdManager {
             return;
         }
         try {
-            final StartAppAd nextConnectAd = new StartAppAd(activity);
-            final StartAppAd nextRewardedAd = new StartAppAd(activity);
-            connectAd = nextConnectAd;
-            rewardedAd = nextRewardedAd;
-            publishDebugStatus("Start.io: загружаем рекламу...");
-            connectAd.loadAd(StartAppAd.AdMode.AUTOMATIC, createLoadListener());
-            rewardedAd.loadAd(StartAppAd.AdMode.REWARDED_VIDEO, createLoadListener());
+            loadConnectAd(null);
+            loadRewardedAd(null);
         } catch (Exception | LinkageError error) {
-            connectAd = null;
-            rewardedAd = null;
             initializationError = errorMessage(error);
             publishDebugStatus("Start.io: ошибка загрузки рекламы");
         }
     }
 
-    private AdEventListener createLoadListener() {
-        return new AdEventListener() {
-            @Override
-            public void onReceiveAd(final Ad ad) {
-                publishDebugStatus("Start.io: реклама загружена");
-            }
+    private void loadConnectAd(final Runnable onLoadFinished) {
+        if (connectAd == null) {
+            connectAd = new StartAppAd(activity);
+        }
+        if (onLoadFinished != null) {
+            connectAdLoadCallbacks.add(onLoadFinished);
+        }
+        if (connectAd.isReady()) {
+            dispatchLoadCallbacks(connectAdLoadCallbacks);
+            return;
+        }
+        if (connectAdLoading) {
+            return;
+        }
 
-            @Override
-            public void onFailedToReceiveAd(final Ad ad) {
-                final String message = ad.getErrorMessage();
-                publishDebugStatus("Start.io: не удалось загрузить рекламу"
-                        + (message == null || message.trim().isEmpty()
-                        ? ""
-                        : " — " + message));
+        connectAdLoading = true;
+        final int loadAttempt = ++connectAdLoadAttempt;
+        connectAdLoadTimeout = () -> {
+            if (loadAttempt != connectAdLoadAttempt || !connectAdLoading) {
+                return;
             }
+            connectAdLoading = false;
+            connectAdLoadAttempt++;
+            connectAdLoadTimeout = null;
+            publishDebugStatus("Start.io: тайм-аут загрузки рекламы подключения");
+            dispatchLoadCallbacks(connectAdLoadCallbacks);
         };
+        handler.postDelayed(connectAdLoadTimeout, AD_LOAD_TIMEOUT_MS);
+        try {
+            publishDebugStatus("Start.io: загружаем рекламу подключения...");
+            connectAd.loadAd(StartAppAd.AdMode.AUTOMATIC, new AdEventListener() {
+                @Override
+                public void onReceiveAd(final Ad ad) {
+                    handler.post(() -> finishConnectAdLoad(loadAttempt, ad, true));
+                }
+
+                @Override
+                public void onFailedToReceiveAd(final Ad ad) {
+                    handler.post(() -> finishConnectAdLoad(loadAttempt, ad, false));
+                }
+            });
+        } catch (Exception | LinkageError error) {
+            connectAdLoading = false;
+            connectAdLoadAttempt++;
+            handler.removeCallbacks(connectAdLoadTimeout);
+            connectAdLoadTimeout = null;
+            initializationError = errorMessage(error);
+            publishDebugStatus("Start.io: ошибка загрузки рекламы подключения — "
+                    + initializationError);
+            dispatchLoadCallbacks(connectAdLoadCallbacks);
+        }
+    }
+
+    private void finishConnectAdLoad(final int loadAttempt, final Ad ad,
+                                     final boolean loaded) {
+        if (loadAttempt != connectAdLoadAttempt || !connectAdLoading) {
+            return;
+        }
+        connectAdLoading = false;
+        handler.removeCallbacks(connectAdLoadTimeout);
+        connectAdLoadTimeout = null;
+        if (loaded) {
+            publishDebugStatus("Start.io: реклама подключения загружена");
+        } else {
+            publishAdFailure("подключения", ad);
+        }
+        dispatchLoadCallbacks(connectAdLoadCallbacks);
+    }
+
+    private void loadRewardedAd(final Runnable onLoadFinished) {
+        if (rewardedAd == null) {
+            rewardedAd = new StartAppAd(activity);
+        }
+        if (onLoadFinished != null) {
+            rewardedAdLoadCallbacks.add(onLoadFinished);
+        }
+        if (rewardedAd.isReady()) {
+            dispatchLoadCallbacks(rewardedAdLoadCallbacks);
+            return;
+        }
+        if (rewardedAdLoading) {
+            return;
+        }
+
+        rewardedAdLoading = true;
+        final int loadAttempt = ++rewardedAdLoadAttempt;
+        rewardedAdLoadTimeout = () -> {
+            if (loadAttempt != rewardedAdLoadAttempt || !rewardedAdLoading) {
+                return;
+            }
+            rewardedAdLoading = false;
+            rewardedAdLoadAttempt++;
+            rewardedAdLoadTimeout = null;
+            publishDebugStatus("Start.io: тайм-аут загрузки видео");
+            dispatchLoadCallbacks(rewardedAdLoadCallbacks);
+        };
+        handler.postDelayed(rewardedAdLoadTimeout, AD_LOAD_TIMEOUT_MS);
+        try {
+            publishDebugStatus("Start.io: загружаем видео...");
+            rewardedAd.loadAd(StartAppAd.AdMode.REWARDED_VIDEO, new AdEventListener() {
+                @Override
+                public void onReceiveAd(final Ad ad) {
+                    handler.post(() -> finishRewardedAdLoad(loadAttempt, ad, true));
+                }
+
+                @Override
+                public void onFailedToReceiveAd(final Ad ad) {
+                    handler.post(() -> finishRewardedAdLoad(loadAttempt, ad, false));
+                }
+            });
+        } catch (Exception | LinkageError error) {
+            rewardedAdLoading = false;
+            rewardedAdLoadAttempt++;
+            handler.removeCallbacks(rewardedAdLoadTimeout);
+            rewardedAdLoadTimeout = null;
+            initializationError = errorMessage(error);
+            publishDebugStatus("Start.io: ошибка загрузки видео — " + initializationError);
+            dispatchLoadCallbacks(rewardedAdLoadCallbacks);
+        }
+    }
+
+    private void finishRewardedAdLoad(final int loadAttempt, final Ad ad,
+                                      final boolean loaded) {
+        if (loadAttempt != rewardedAdLoadAttempt || !rewardedAdLoading) {
+            return;
+        }
+        rewardedAdLoading = false;
+        handler.removeCallbacks(rewardedAdLoadTimeout);
+        rewardedAdLoadTimeout = null;
+        if (loaded) {
+            publishDebugStatus("Start.io: видео загружено");
+        } else {
+            publishAdFailure("видео", ad);
+        }
+        dispatchLoadCallbacks(rewardedAdLoadCallbacks);
+    }
+
+    private void dispatchLoadCallbacks(final List<Runnable> callbacks) {
+        final List<Runnable> pending = new ArrayList<>(callbacks);
+        callbacks.clear();
+        for (final Runnable callback : pending) {
+            callback.run();
+        }
     }
 
     private void publishDebugStatus(final String status) {
@@ -111,8 +241,6 @@ final class AdManager {
                 }
             }
         };
-        handler.postDelayed(completion[0], AD_LOAD_TIMEOUT_MS);
-
         try {
             if (!initialized) {
                 completion[0].run();
@@ -125,17 +253,9 @@ final class AdManager {
             if (ad.isReady()) {
                 showConnectAdNow(ad, completion[0]);
             } else {
-                publishDebugStatus("Start.io: загружаем рекламу подключения...");
-                ad.loadAd(StartAppAd.AdMode.AUTOMATIC, new AdEventListener() {
-                    @Override
-                    public void onReceiveAd(final Ad loadedAd) {
-                        handler.post(() -> showConnectAdNow(ad, completion[0]));
-                    }
-
-                    @Override
-                    public void onFailedToReceiveAd(final Ad failedAd) {
-                        publishAdFailure("подключения", failedAd);
-                        handler.post(completion[0]);
+                loadConnectAd(() -> {
+                    if (!completed.get()) {
+                        showConnectAdNow(ad, completion[0]);
                     }
                 });
             }
@@ -202,8 +322,6 @@ final class AdManager {
                 }
             }
         };
-        handler.postDelayed(finish[0], AD_LOAD_TIMEOUT_MS);
-
         try {
             if (!initialized) {
                 publishDebugStatus("Start.io: реклама недоступна");
@@ -217,17 +335,9 @@ final class AdManager {
             if (ad.isReady()) {
                 showRewardedAdNow(ad, rewarded, finish[0]);
             } else {
-                publishDebugStatus("Start.io: загружаем видео...");
-                ad.loadAd(StartAppAd.AdMode.REWARDED_VIDEO, new AdEventListener() {
-                    @Override
-                    public void onReceiveAd(final Ad loadedAd) {
-                        handler.post(() -> showRewardedAdNow(ad, rewarded, finish[0]));
-                    }
-
-                    @Override
-                    public void onFailedToReceiveAd(final Ad failedAd) {
-                        publishAdFailure("видео", failedAd);
-                        handler.post(finish[0]);
+                loadRewardedAd(() -> {
+                    if (!finished.get()) {
+                        showRewardedAdNow(ad, rewarded, finish[0]);
                     }
                 });
             }
@@ -290,6 +400,16 @@ final class AdManager {
         activity = null;
         connectAd = null;
         rewardedAd = null;
+        connectAdLoading = false;
+        rewardedAdLoading = false;
+        connectAdLoadAttempt++;
+        rewardedAdLoadAttempt++;
+        handler.removeCallbacks(connectAdLoadTimeout);
+        handler.removeCallbacks(rewardedAdLoadTimeout);
+        connectAdLoadTimeout = null;
+        rewardedAdLoadTimeout = null;
+        connectAdLoadCallbacks.clear();
+        rewardedAdLoadCallbacks.clear();
         debugStatusListener = null;
     }
 
