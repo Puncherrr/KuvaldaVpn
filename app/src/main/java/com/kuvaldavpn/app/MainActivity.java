@@ -6,18 +6,21 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.net.VpnService;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
+import android.graphics.drawable.TransitionDrawable;
 import android.view.Gravity;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
-import android.widget.Toast;
 
 import org.amnezia.awg.backend.GoBackend;
 import org.amnezia.awg.backend.Tunnel;
@@ -26,12 +29,6 @@ import org.amnezia.awg.config.Config;
 
 import org.json.JSONException;
 import org.json.JSONObject;
-import com.startapp.sdk.adsbase.Ad;
-import com.startapp.sdk.adsbase.StartAppAd;
-import com.startapp.sdk.adsbase.StartAppSDK;
-import com.startapp.sdk.adsbase.adlisteners.AdDisplayListener;
-import com.startapp.sdk.adsbase.adlisteners.VideoListener;
-
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -63,11 +60,10 @@ public final class MainActivity extends Activity {
     private static final int REQUEST_VPN_PERMISSION = 2;
     private static final int MAX_RESPONSE_BYTES = 80 * 1024;
     private static final long SESSION_DURATION_MILLIS = 2 * 60 * 60 * 1000L;
-    private static final int COLOR_BACKGROUND = Color.rgb(18, 18, 18);
-    private static final int COLOR_SURFACE = Color.rgb(30, 30, 30);
-    private static final int COLOR_ACCENT = Color.rgb(0, 188, 212);
+    private static final int COLOR_BACKGROUND = Color.rgb(13, 16, 21);
+    private static final int COLOR_SURFACE = Color.rgb(30, 38, 48);
     private static final int COLOR_TEXT_PRIMARY = Color.rgb(245, 245, 245);
-    private static final int COLOR_TEXT_SECONDARY = Color.rgb(176, 176, 176);
+    private static final int COLOR_TEXT_SECONDARY = Color.rgb(166, 177, 190);
     private static final List<String> SPLIT_TUNNEL_PACKAGES = Arrays.asList(
             "ru.sberbankmobile",
             "com.idamob.tinkoff.android",
@@ -102,12 +98,17 @@ public final class MainActivity extends Activity {
 
     private TextView profileText;
     private TextView statusText;
-    private Button connectButton;
+    private TextView timerText;
+    private TextView orbLabel;
+    private TextView toggleKnob;
+    private FrameLayout toggleTrackView;
     private Button extendSessionButton;
     private Button refreshRouteButton;
+    private TransitionDrawable orbTransition;
     private Runnable pendingVpnAction;
     private boolean busy;
     private boolean connected;
+    private boolean orbVisualizedConnected;
     private boolean sessionExpirationDisconnectPending;
 
     private final Runnable sessionTicker = new Runnable() {
@@ -122,8 +123,8 @@ public final class MainActivity extends Activity {
                 expireSession();
                 return;
             }
-            if (!busy) {
-                statusText.setText("Подключено • Осталось: " + formatDuration(remaining));
+            if (!busy && timerText != null) {
+                timerText.setText(formatDuration(remaining));
             }
             handler.postDelayed(this, 1000);
         }
@@ -135,11 +136,10 @@ public final class MainActivity extends Activity {
         getWindow().setStatusBarColor(COLOR_BACKGROUND);
         getWindow().setNavigationBarColor(COLOR_BACKGROUND);
         getWindow().getDecorView().setSystemUiVisibility(0);
-        adManager.init(this);
-        adManager.preloadAds();
         createLayout();
+        adManager.init(this, handler, statusText, () -> connected);
+        adManager.preloadAds();
         renderControls();
-        statusText.setText("Отключено");
     }
 
     @Override
@@ -154,7 +154,8 @@ public final class MainActivity extends Activity {
                 updateSessionCountdown();
             } else {
                 handler.removeCallbacks(sessionTicker);
-                statusText.setText("Отключено");
+                timerText.setText("--:--:--");
+                statusText.setText("ЗАЩИЩЕННОЕ СОЕДИНЕНИЕ ОТКЛЮЧЕНО");
             }
         } catch (Exception exception) {
             connected = false;
@@ -175,6 +176,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         handler.removeCallbacks(sessionTicker);
+        adManager.release();
         super.onDestroy();
     }
 
@@ -196,69 +198,146 @@ public final class MainActivity extends Activity {
     }
 
     private void createLayout() {
-        final int padding = dp(24);
+        final int padding = dp(20);
         final LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setPadding(padding, padding, padding, padding);
+        layout.setGravity(Gravity.CENTER_HORIZONTAL);
+        layout.setPadding(padding, dp(18), padding, padding);
         layout.setBackgroundColor(COLOR_BACKGROUND);
 
         final TextView title = new TextView(this);
         title.setText("Kuvalda VPN");
-        title.setTextSize(28);
+        title.setTextSize(25);
         title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         title.setTextColor(COLOR_TEXT_PRIMARY);
         title.setGravity(Gravity.CENTER);
         layout.addView(title, matchWrap());
 
         final TextView description = new TextView(this);
-        description.setText("Подключение по выданному VPN-профилю.");
-        description.setTextSize(16);
+        description.setText("ЗАЩИЩЕННОЕ СОЕДИНЕНИЕ");
+        description.setTextSize(12);
+        description.setLetterSpacing(0.12f);
         description.setTextColor(COLOR_TEXT_SECONDARY);
         description.setGravity(Gravity.CENTER);
-        description.setPadding(0, dp(10), 0, dp(24));
+        description.setPadding(0, dp(6), 0, dp(22));
         layout.addView(description, matchWrap());
 
-        profileText = new TextView(this);
-        profileText.setTextSize(14);
-        profileText.setTextColor(COLOR_TEXT_SECONDARY);
-        profileText.setGravity(Gravity.CENTER);
-        layout.addView(profileText, matchWrap());
+        final FrameLayout orbFrame = new FrameLayout(this);
+        final LinearLayout.LayoutParams orbFrameParams =
+                new LinearLayout.LayoutParams(dp(190), dp(190));
+        orbFrameParams.gravity = Gravity.CENTER_HORIZONTAL;
+        orbFrame.setLayoutParams(orbFrameParams);
+        orbTransition = new TransitionDrawable(new Drawable[]{
+                createOrbDrawable(false), createOrbDrawable(true)
+        });
+        orbTransition.setCrossFadeEnabled(true);
+        orbFrame.setBackground(orbTransition);
+        orbFrame.setElevation(dp(16));
+        orbFrame.setClickable(true);
+        orbFrame.setFocusable(true);
 
-        statusText = new TextView(this);
-        statusText.setTextSize(18);
-        statusText.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        statusText.setTextColor(COLOR_ACCENT);
-        statusText.setGravity(Gravity.CENTER);
-        statusText.setPadding(0, dp(24), 0, dp(24));
-        layout.addView(statusText, matchWrap());
+        final LinearLayout orbContent = new LinearLayout(this);
+        orbContent.setOrientation(LinearLayout.VERTICAL);
+        orbContent.setGravity(Gravity.CENTER);
+        final FrameLayout.LayoutParams orbContentParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT);
+        orbContentParams.bottomMargin = dp(18);
 
-        connectButton = createButton("Подключить");
-        connectButton.setTextSize(20);
-        connectButton.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        connectButton.setTextColor(Color.WHITE);
-        connectButton.setMinHeight(dp(72));
-        connectButton.setElevation(dp(4));
-        connectButton.setBackground(roundedBackground(COLOR_ACCENT, 24));
-        connectButton.setOnClickListener(view -> {
+        final TextView orbCenter = new TextView(this);
+        orbCenter.setText("VPN");
+        orbCenter.setTextSize(32);
+        orbCenter.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        orbCenter.setTextColor(COLOR_TEXT_PRIMARY);
+        orbCenter.setGravity(Gravity.CENTER);
+        orbContent.addView(orbCenter, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(54)));
+
+        orbLabel = new TextView(this);
+        orbLabel.setText("НАЖМИТЕ");
+        orbLabel.setTextSize(11);
+        orbLabel.setLetterSpacing(0.16f);
+        orbLabel.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        orbLabel.setTextColor(COLOR_TEXT_SECONDARY);
+        orbLabel.setGravity(Gravity.CENTER);
+        orbContent.addView(orbLabel, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(28)));
+
+        orbFrame.addView(orbContent, orbContentParams);
+
+        final GradientDrawable toggleTrack = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{Color.rgb(11, 14, 18), Color.rgb(38, 45, 54)});
+        toggleTrack.setShape(GradientDrawable.RECTANGLE);
+        toggleTrack.setCornerRadius(dp(18));
+        toggleTrack.setStroke(dp(1), Color.rgb(95, 106, 118));
+        toggleTrackView = new FrameLayout(this);
+        toggleTrackView.setBackground(toggleTrack);
+        final FrameLayout.LayoutParams toggleParams = new FrameLayout.LayoutParams(
+                dp(72), dp(32), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        toggleParams.bottomMargin = dp(20);
+        orbFrame.addView(toggleTrackView, toggleParams);
+
+        toggleKnob = new TextView(this);
+        toggleKnob.setText("●");
+        toggleKnob.setTextSize(16);
+        toggleKnob.setTextColor(Color.WHITE);
+        toggleKnob.setGravity(Gravity.CENTER);
+        toggleKnob.setBackground(roundedBackground(Color.rgb(179, 73, 52), 16));
+        final FrameLayout.LayoutParams knobParams = new FrameLayout.LayoutParams(
+                dp(26), dp(26), Gravity.START | Gravity.CENTER_VERTICAL);
+        knobParams.leftMargin = dp(3);
+        toggleTrackView.addView(toggleKnob, knobParams);
+
+        orbFrame.setOnClickListener(view -> {
             if (connected) {
                 disconnect();
             } else {
-                adManager.showConnectInterstitial(() ->
-                        requestVpnPermission(this::connect));
+                beginConnectFlow();
             }
         });
-        layout.addView(connectButton, matchWrap());
+        layout.addView(orbFrame);
 
-        extendSessionButton = createButton("Добавить +2 часа (Смотреть видео)");
+        timerText = new TextView(this);
+        timerText.setText("--:--:--");
+        timerText.setTextSize(38);
+        timerText.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        timerText.setTextColor(COLOR_TEXT_PRIMARY);
+        timerText.setGravity(Gravity.CENTER);
+        timerText.setPadding(0, dp(18), 0, dp(2));
+        layout.addView(timerText, matchWrap());
+
+        profileText = new TextView(this);
+        profileText.setTextSize(12);
+        profileText.setTextColor(COLOR_TEXT_SECONDARY);
+        profileText.setGravity(Gravity.CENTER);
+        profileText.setPadding(0, dp(3), 0, dp(8));
+        layout.addView(profileText, matchWrap());
+
+        statusText = new TextView(this);
+        statusText.setText("ЗАЩИЩЕННОЕ СОЕДИНЕНИЕ ОТКЛЮЧЕНО");
+        statusText.setTextSize(11);
+        statusText.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        statusText.setLetterSpacing(0.08f);
+        statusText.setTextColor(Color.rgb(235, 113, 63));
+        statusText.setGravity(Gravity.CENTER);
+        statusText.setPadding(0, dp(4), 0, dp(20));
+        layout.addView(statusText, matchWrap());
+
+        extendSessionButton = createBottomButton("⚡ +2 ЧАСА БЕСПЛАТНО (ВИДЕО)",
+                new int[]{Color.rgb(197, 149, 51), Color.rgb(113, 76, 20)},
+                Color.rgb(70, 46, 16));
         extendSessionButton.setOnClickListener(view ->
                 adManager.showRewardedVideo(this::extendSession));
-        layout.addView(extendSessionButton, matchWrap());
+        layout.addView(extendSessionButton, bottomButtonParams());
 
-        refreshRouteButton = createButton("Сменить маршрут (Ускорить YouTube)");
+        refreshRouteButton = createBottomButton("🚀 СМЕНИТЬ МАРШРУТ (УСКОРИТЬ)",
+                new int[]{Color.rgb(71, 126, 177), Color.rgb(34, 65, 98)},
+                Color.rgb(21, 39, 57));
         refreshRouteButton.setOnClickListener(view ->
                 adManager.showRewardedVideo(() ->
                         requestVpnPermission(this::refreshRoute)));
-        layout.addView(refreshRouteButton, matchWrap());
+        layout.addView(refreshRouteButton, bottomButtonParams());
 
         final ScrollView scrollView = new ScrollView(this);
         scrollView.setFillViewport(true);
@@ -266,6 +345,64 @@ public final class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
         setContentView(scrollView);
+    }
+
+    private LayerDrawable createOrbDrawable(final boolean isConnected) {
+        final int[] faceColors = isConnected
+                ? new int[]{Color.rgb(0, 230, 118), Color.rgb(0, 161, 82)}
+                : new int[]{Color.rgb(53, 65, 78), Color.rgb(22, 28, 36)};
+        final int rimColor = isConnected
+                ? Color.rgb(83, 255, 169) : Color.rgb(255, 102, 54);
+        final GradientDrawable shadow = ovalDrawable(
+                new int[]{Color.rgb(4, 6, 9), Color.rgb(9, 12, 16)},
+                Color.BLACK, dp(2));
+        final GradientDrawable rim = ovalDrawable(
+                new int[]{isConnected ? Color.rgb(33, 219, 123) : Color.rgb(125, 59, 43),
+                        isConnected ? Color.rgb(0, 102, 54) : Color.rgb(36, 36, 40)},
+                rimColor, dp(2));
+        final GradientDrawable face = ovalDrawable(faceColors,
+                isConnected ? Color.rgb(135, 255, 194) : Color.rgb(104, 119, 134), dp(1));
+        final LayerDrawable layers = new LayerDrawable(new Drawable[]{shadow, rim, face});
+        layers.setLayerInset(1, dp(2), dp(2), dp(2), dp(8));
+        layers.setLayerInset(2, dp(7), dp(7), dp(7), dp(13));
+        return layers;
+    }
+
+    private GradientDrawable ovalDrawable(final int[] colors, final int strokeColor,
+                                           final int strokeWidth) {
+        final GradientDrawable drawable = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM, colors);
+        drawable.setShape(GradientDrawable.OVAL);
+        drawable.setStroke(strokeWidth, strokeColor);
+        return drawable;
+    }
+
+    private Button createBottomButton(final String text, final int[] faceColors,
+                                      final int shadowColor) {
+        final Button button = createButton(text);
+        button.setTextSize(13);
+        button.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        button.setMaxLines(2);
+        button.setElevation(dp(10));
+        final GradientDrawable shadow = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{shadowColor, shadowColor});
+        shadow.setCornerRadius(dp(16));
+        final GradientDrawable face = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM, faceColors);
+        face.setCornerRadius(dp(16));
+        face.setStroke(dp(1), Color.argb(150, 255, 255, 255));
+        final LayerDrawable layers = new LayerDrawable(new Drawable[]{shadow, face});
+        layers.setLayerInset(1, 0, 0, 0, dp(6));
+        button.setBackground(layers);
+        return button;
+    }
+
+    private LinearLayout.LayoutParams bottomButtonParams() {
+        final LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(60));
+        params.topMargin = dp(9);
+        return params;
     }
 
     private Button createButton(final String text) {
@@ -302,6 +439,18 @@ public final class MainActivity extends Activity {
             onPermissionGranted.run();
         } else {
             pendingVpnAction = onPermissionGranted;
+            startActivityForResult(permissionIntent, REQUEST_VPN_PERMISSION);
+        }
+    }
+
+    private void beginConnectFlow() {
+        final Intent permissionIntent = VpnService.prepare(this);
+        final Runnable showAdThenConnect = () ->
+                adManager.showConnectInterstitial(this::connect);
+        if (permissionIntent == null) {
+            showAdThenConnect.run();
+        } else {
+            pendingVpnAction = showAdThenConnect;
             startActivityForResult(permissionIntent, REQUEST_VPN_PERMISSION);
         }
     }
@@ -659,9 +808,24 @@ public final class MainActivity extends Activity {
         profileText.setText(profileFile().isFile()
                 ? "VPN-профиль сохранён на устройстве."
                 : "Профиль будет получен от API при первом подключении.");
-        connectButton.setText(connected ? "Отключить" : "Подключить");
-        connectButton.setEnabled(!busy);
-        connectButton.setAlpha(busy ? 0.6f : 1.0f);
+        if (!busy) {
+            statusText.setText(connected
+                    ? "ЗАЩИЩЕННОЕ СОЕДИНЕНИЕ АКТИВНО"
+                    : "ЗАЩИЩЕННОЕ СОЕДИНЕНИЕ ОТКЛЮЧЕНО");
+            statusText.setTextColor(connected
+                    ? Color.rgb(0, 230, 118) : Color.rgb(235, 113, 63));
+        }
+        orbLabel.setText(busy ? "ПОДОЖДИТЕ" : connected ? "ЗАЩИЩЕНО" : "НАЖМИТЕ");
+        if (orbVisualizedConnected != connected) {
+            if (connected) {
+                orbTransition.startTransition(450);
+                toggleKnob.animate().translationX(dp(38)).setDuration(350).start();
+            } else {
+                orbTransition.reverseTransition(450);
+                toggleKnob.animate().translationX(0).setDuration(350).start();
+            }
+            orbVisualizedConnected = connected;
+        }
         extendSessionButton.setEnabled(
                 !busy && connected && !sessionExpirationDisconnectPending);
         refreshRouteButton.setEnabled(!busy);
@@ -674,133 +838,4 @@ public final class MainActivity extends Activity {
                 : message;
     }
 
-    private final class AdManager {
-        private Activity activity;
-        private StartAppAd connectAd;
-        private StartAppAd rewardedAd;
-        private boolean completeDelivered;
-        private boolean connectWaitPending;
-
-        private void init(final Activity activity) {
-            this.activity = activity;
-            StartAppSDK.init(activity, "211277514", false);
-            StartAppSDK.setTestAdsEnabled(BuildConfig.DEBUG);
-            StartAppAd.disableSplash();
-        }
-
-        private void preloadAds() {
-            if (activity == null || connected) {
-                return;
-            }
-            try {
-                connectAd = new StartAppAd(activity);
-                rewardedAd = new StartAppAd(activity);
-                connectAd.loadAd(StartAppAd.AdMode.AUTOMATIC);
-                rewardedAd.loadAd(StartAppAd.AdMode.REWARDED_VIDEO);
-            } catch (Exception exception) {
-                Toast.makeText(activity, "Не удалось предварительно загрузить рекламу.",
-                        Toast.LENGTH_SHORT).show();
-            }
-        }
-
-        private void showConnectInterstitial(final Runnable onComplete) {
-            if (connectWaitPending) {
-                return;
-            }
-            if (connectAd != null && connectAd.isReady()) {
-                showReadyConnectAd(onComplete);
-                return;
-            }
-            if (BuildConfig.DEBUG && activity != null) {
-                connectWaitPending = true;
-                statusText.setText("Загружается тестовая реклама...");
-                handler.postDelayed(() -> {
-                    connectWaitPending = false;
-                    if (connectAd != null && connectAd.isReady()) {
-                        showReadyConnectAd(onComplete);
-                    } else {
-                        statusText.setText("Реклама не загрузилась; продолжаем подключение...");
-                        onComplete.run();
-                        preloadAds();
-                    }
-                }, 2000);
-                return;
-            }
-            onComplete.run();
-            preloadAds();
-        }
-
-        private void showReadyConnectAd(final Runnable onComplete) {
-            completeDelivered = false;
-            final boolean displayed = connectAd.showAd(new AdDisplayListener() {
-                @Override
-                public void adHidden(final Ad ad) {
-                    completeOnce(onComplete);
-                    preloadAds();
-                }
-
-                @Override
-                public void adDisplayed(final Ad ad) {
-                }
-
-                @Override
-                public void adClicked(final Ad ad) {
-                }
-
-                @Override
-                public void adNotDisplayed(final Ad ad) {
-                    completeOnce(onComplete);
-                    preloadAds();
-                }
-            });
-            if (!displayed) {
-                completeOnce(onComplete);
-                preloadAds();
-            }
-        }
-
-        private void showRewardedVideo(final Runnable onReward) {
-            if (rewardedAd == null || !rewardedAd.isReady()) {
-                onReward.run();
-                preloadAds();
-                return;
-            }
-
-            rewardedAd.setVideoListener(new VideoListener() {
-                @Override
-                public void onVideoCompleted() {
-                    onReward.run();
-                    if (activity != null) {
-                        activity.runOnUiThread(() -> preloadAds());
-                    }
-                }
-            });
-            rewardedAd.showAd(new AdDisplayListener() {
-                @Override
-                public void adHidden(final Ad ad) {
-                    preloadAds();
-                }
-
-                @Override
-                public void adDisplayed(final Ad ad) {
-                }
-
-                @Override
-                public void adClicked(final Ad ad) {
-                }
-
-                @Override
-                public void adNotDisplayed(final Ad ad) {
-                    preloadAds();
-                }
-            });
-        }
-
-        private void completeOnce(final Runnable onComplete) {
-            if (!completeDelivered) {
-                completeDelivered = true;
-                onComplete.run();
-            }
-        }
-    }
 }
