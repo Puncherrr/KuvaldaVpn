@@ -27,8 +27,43 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug
 
+      - name: Decode release keystore
+        id: keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "KEYSTORE_BASE64 is not configured; skipping release bundle."
+            exit 0
+          fi
+          KEYSTORE_PATH="$RUNNER_TEMP/kuvalda-release.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          echo "RELEASE_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+          echo "available=true" >> "$GITHUB_OUTPUT"
+
+      - name: Build release bundle
+        if: steps.keystore.outputs.available == 'true'
+        env:
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: ./gradlew bundleRelease
+
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
           name: kuvalda-vpn-debug
           path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload release bundle
+        if: steps.keystore.outputs.available == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: kuvalda-vpn-release
+          path: app/build/outputs/bundle/release/app-release.aab
+
+      - name: Remove temporary release keystore
+        if: always() && steps.keystore.outputs.available == 'true'
+        run: rm -f "$RUNNER_TEMP/kuvalda-release.jks"
