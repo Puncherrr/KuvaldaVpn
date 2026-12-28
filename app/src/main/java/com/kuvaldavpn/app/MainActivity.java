@@ -224,7 +224,8 @@ public final class MainActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQUEST_VPN_PERMISSION) {
             if (resultCode == RESULT_OK) {
-                showConnectAdAndConnect();
+                connectFlowPending = false;
+                connect();
             } else {
                 connectFlowPending = false;
                 statusText.setText("Разрешение VPN не предоставлено.");
@@ -496,7 +497,10 @@ public final class MainActivity extends Activity {
             if (permissionIntent == null) {
                 connectFlowPending = true;
                 renderControls();
-                showConnectAdAndConnect();
+                adManager.showConnectAd(() -> {
+                    connectFlowPending = false;
+                    connect();
+                });
             } else {
                 connectFlowPending = true;
                 renderControls();
@@ -508,13 +512,6 @@ public final class MainActivity extends Activity {
                     + errorMessage(exception);
             renderControls();
         }
-    }
-
-    private void showConnectAdAndConnect() {
-        adManager.showConnectAd(() -> {
-            connectFlowPending = false;
-            connect();
-        });
     }
 
     private void connect() {
