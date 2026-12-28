@@ -58,6 +58,7 @@ public final class MainActivity extends Activity {
     private static final String PROFILE_FILE = "vpn-profile.conf";
     private static final String TEMP_PROFILE_FILE = "vpn-profile.conf.tmp";
     private static final int REQUEST_VPN_PERMISSION = 2;
+    private static final int REQUEST_ROUTE_VPN_PERMISSION = 3;
     private static final int MAX_RESPONSE_BYTES = 80 * 1024;
     private static final long SESSION_DURATION_MILLIS = 2 * 60 * 60 * 1000L;
     private static final int COLOR_BACKGROUND = Color.rgb(13, 16, 21);
@@ -102,6 +103,7 @@ public final class MainActivity extends Activity {
     private TextView orbLabel;
     private TextView toggleKnob;
     private FrameLayout toggleTrackView;
+    private FrameLayout connectOrb;
     private Button extendSessionButton;
     private Button refreshRouteButton;
     private TransitionDrawable orbTransition;
@@ -110,6 +112,7 @@ public final class MainActivity extends Activity {
     private boolean connected;
     private boolean orbVisualizedConnected;
     private boolean sessionExpirationDisconnectPending;
+    private boolean connectFlowPending;
     private String initializationWarning;
     private boolean uiInitializationFailed;
 
@@ -142,7 +145,7 @@ public final class MainActivity extends Activity {
             createLayout();
 
             try {
-                if (!adManager.init(this, handler, statusText, () -> connected)) {
+                if (!adManager.init(this)) {
                     initializationWarning = adManager.getInitializationError();
                 }
             } catch (Exception | LinkageError error) {
@@ -155,10 +158,9 @@ public final class MainActivity extends Activity {
             renderControls();
             if (initializationWarning == null) {
                 try {
-                    if (!adManager.preloadAds()) {
-                        initializationWarning = adManager.getInitializationError();
-                        renderControls();
-                    }
+                    adManager.preloadAds();
+                    initializationWarning = adManager.getInitializationError();
+                    renderControls();
                 } catch (Exception | LinkageError error) {
                     initializationWarning = "Реклама недоступна: " + errorMessage(error);
                     renderControls();
@@ -222,13 +224,18 @@ public final class MainActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQUEST_VPN_PERMISSION) {
             if (resultCode == RESULT_OK) {
-                final Runnable action = pendingVpnAction;
-                pendingVpnAction = null;
-                if (action != null) {
-                    action.run();
-                }
+                showConnectAdAndConnect();
             } else {
-                pendingVpnAction = null;
+                connectFlowPending = false;
+                statusText.setText("Разрешение VPN не предоставлено.");
+                renderControls();
+            }
+        } else if (requestCode == REQUEST_ROUTE_VPN_PERMISSION) {
+            final Runnable action = pendingVpnAction;
+            pendingVpnAction = null;
+            if (resultCode == RESULT_OK && action != null) {
+                action.run();
+            } else if (resultCode != RESULT_OK) {
                 statusText.setText("Разрешение VPN не предоставлено.");
             }
         }
@@ -259,19 +266,19 @@ public final class MainActivity extends Activity {
         description.setPadding(0, dp(6), 0, dp(22));
         layout.addView(description, matchWrap());
 
-        final FrameLayout orbFrame = new FrameLayout(this);
+        connectOrb = new FrameLayout(this);
         final LinearLayout.LayoutParams orbFrameParams =
                 new LinearLayout.LayoutParams(dp(190), dp(190));
         orbFrameParams.gravity = Gravity.CENTER_HORIZONTAL;
-        orbFrame.setLayoutParams(orbFrameParams);
+        connectOrb.setLayoutParams(orbFrameParams);
         orbTransition = new TransitionDrawable(new Drawable[]{
                 createOrbDrawable(false), createOrbDrawable(true)
         });
         orbTransition.setCrossFadeEnabled(true);
-        orbFrame.setBackground(orbTransition);
-        orbFrame.setElevation(dp(16));
-        orbFrame.setClickable(true);
-        orbFrame.setFocusable(true);
+        connectOrb.setBackground(orbTransition);
+        connectOrb.setElevation(dp(16));
+        connectOrb.setClickable(true);
+        connectOrb.setFocusable(true);
 
         final LinearLayout orbContent = new LinearLayout(this);
         orbContent.setOrientation(LinearLayout.VERTICAL);
@@ -300,7 +307,7 @@ public final class MainActivity extends Activity {
         orbContent.addView(orbLabel, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(28)));
 
-        orbFrame.addView(orbContent, orbContentParams);
+        connectOrb.addView(orbContent, orbContentParams);
 
         final GradientDrawable toggleTrack = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
@@ -313,7 +320,7 @@ public final class MainActivity extends Activity {
         final FrameLayout.LayoutParams toggleParams = new FrameLayout.LayoutParams(
                 dp(72), dp(32), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         toggleParams.bottomMargin = dp(20);
-        orbFrame.addView(toggleTrackView, toggleParams);
+        connectOrb.addView(toggleTrackView, toggleParams);
 
         toggleKnob = new TextView(this);
         toggleKnob.setText("●");
@@ -326,14 +333,14 @@ public final class MainActivity extends Activity {
         knobParams.leftMargin = dp(3);
         toggleTrackView.addView(toggleKnob, knobParams);
 
-        orbFrame.setOnClickListener(view -> {
+        connectOrb.setOnClickListener(view -> {
             if (connected) {
                 disconnect();
             } else {
                 beginConnectFlow();
             }
         });
-        layout.addView(orbFrame);
+        layout.addView(connectOrb);
 
         timerText = new TextView(this);
         timerText.setText("--:--:--");
@@ -365,14 +372,14 @@ public final class MainActivity extends Activity {
                 new int[]{Color.rgb(197, 149, 51), Color.rgb(113, 76, 20)},
                 Color.rgb(70, 46, 16));
         extendSessionButton.setOnClickListener(view ->
-                adManager.showRewardedVideo(this::extendSession));
+                adManager.showRewardedAd(this::extendSession));
         layout.addView(extendSessionButton, bottomButtonParams());
 
         refreshRouteButton = createBottomButton("🚀 СМЕНИТЬ МАРШРУТ (УСКОРИТЬ)",
                 new int[]{Color.rgb(71, 126, 177), Color.rgb(34, 65, 98)},
                 Color.rgb(21, 39, 57));
         refreshRouteButton.setOnClickListener(view ->
-                adManager.showRewardedVideo(() ->
+                adManager.showRewardedAd(() ->
                         requestVpnPermission(this::refreshRoute)));
         layout.addView(refreshRouteButton, bottomButtonParams());
 
@@ -476,20 +483,38 @@ public final class MainActivity extends Activity {
             onPermissionGranted.run();
         } else {
             pendingVpnAction = onPermissionGranted;
-            startActivityForResult(permissionIntent, REQUEST_VPN_PERMISSION);
+            startActivityForResult(permissionIntent, REQUEST_ROUTE_VPN_PERMISSION);
         }
     }
 
     private void beginConnectFlow() {
-        final Intent permissionIntent = VpnService.prepare(this);
-        final Runnable showAdThenConnect = () ->
-                adManager.showConnectInterstitial(this::connect);
-        if (permissionIntent == null) {
-            showAdThenConnect.run();
-        } else {
-            pendingVpnAction = showAdThenConnect;
-            startActivityForResult(permissionIntent, REQUEST_VPN_PERMISSION);
+        if (connectFlowPending || busy) {
+            return;
         }
+        try {
+            final Intent permissionIntent = VpnService.prepare(this);
+            if (permissionIntent == null) {
+                connectFlowPending = true;
+                renderControls();
+                showConnectAdAndConnect();
+            } else {
+                connectFlowPending = true;
+                renderControls();
+                startActivityForResult(permissionIntent, REQUEST_VPN_PERMISSION);
+            }
+        } catch (Exception exception) {
+            connectFlowPending = false;
+            initializationWarning = "Не удалось запросить VPN-разрешение: "
+                    + errorMessage(exception);
+            renderControls();
+        }
+    }
+
+    private void showConnectAdAndConnect() {
+        adManager.showConnectAd(() -> {
+            connectFlowPending = false;
+            connect();
+        });
     }
 
     private void connect() {
@@ -854,6 +879,9 @@ public final class MainActivity extends Activity {
             if (initializationWarning != null) {
                 statusText.setText(initializationWarning);
                 statusText.setTextColor(Color.rgb(235, 113, 63));
+            } else if (connectFlowPending) {
+                statusText.setText("Подготовка защищенного канала...");
+                statusText.setTextColor(COLOR_TEXT_SECONDARY);
             } else {
                 statusText.setText(connected
                         ? "ЗАЩИЩЕННОЕ СОЕДИНЕНИЕ АКТИВНО"
@@ -876,6 +904,7 @@ public final class MainActivity extends Activity {
         extendSessionButton.setEnabled(
                 !busy && connected && !sessionExpirationDisconnectPending);
         refreshRouteButton.setEnabled(!busy);
+        connectOrb.setEnabled(!busy && !connectFlowPending);
     }
 
     private String errorMessage(final Exception exception) {
