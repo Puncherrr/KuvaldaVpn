@@ -110,6 +110,8 @@ public final class MainActivity extends Activity {
     private boolean connected;
     private boolean orbVisualizedConnected;
     private boolean sessionExpirationDisconnectPending;
+    private String initializationWarning;
+    private boolean uiInitializationFailed;
 
     private final Runnable sessionTicker = new Runnable() {
         @Override
@@ -133,19 +135,48 @@ public final class MainActivity extends Activity {
     @Override
     protected void onCreate(final Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        getWindow().setStatusBarColor(COLOR_BACKGROUND);
-        getWindow().setNavigationBarColor(COLOR_BACKGROUND);
-        getWindow().getDecorView().setSystemUiVisibility(0);
-        createLayout();
-        adManager.init(this, handler, statusText, () -> connected);
-        adManager.preloadAds();
-        renderControls();
+        try {
+            getWindow().setStatusBarColor(COLOR_BACKGROUND);
+            getWindow().setNavigationBarColor(COLOR_BACKGROUND);
+            getWindow().getDecorView().setSystemUiVisibility(0);
+            createLayout();
+
+            try {
+                if (!adManager.init(this, handler, statusText, () -> connected)) {
+                    initializationWarning = adManager.getInitializationError();
+                }
+            } catch (Exception | LinkageError error) {
+                initializationWarning = "Реклама недоступна: " + errorMessage(error);
+            }
+
+            if (initializationWarning != null) {
+                statusText.setText(initializationWarning);
+            }
+            renderControls();
+            if (initializationWarning == null) {
+                try {
+                    if (!adManager.preloadAds()) {
+                        initializationWarning = adManager.getInitializationError();
+                        renderControls();
+                    }
+                } catch (Exception | LinkageError error) {
+                    initializationWarning = "Реклама недоступна: " + errorMessage(error);
+                    renderControls();
+                }
+            }
+        } catch (Exception | LinkageError error) {
+            showStartupError(error);
+            uiInitializationFailed = true;
+        }
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         activeActivity = this;
+        if (uiInitializationFailed) {
+            return;
+        }
         try {
             synchronized (MainActivity.class) {
                 connected = backend != null && backend.getState(TUNNEL) == Tunnel.State.UP;
@@ -154,13 +185,19 @@ public final class MainActivity extends Activity {
                 updateSessionCountdown();
             } else {
                 handler.removeCallbacks(sessionTicker);
-                timerText.setText("--:--:--");
-                statusText.setText("ЗАЩИЩЕННОЕ СОЕДИНЕНИЕ ОТКЛЮЧЕНО");
+                if (timerText != null) {
+                    timerText.setText("--:--:--");
+                }
+                if (initializationWarning == null) {
+                    statusText.setText("ЗАЩИЩЕННОЕ СОЕДИНЕНИЕ ОТКЛЮЧЕНО");
+                }
             }
         } catch (Exception exception) {
             connected = false;
             handler.removeCallbacks(sessionTicker);
-            statusText.setText("Не удалось проверить VPN: " + errorMessage(exception));
+            if (statusText != null) {
+                statusText.setText("Не удалось проверить VPN: " + errorMessage(exception));
+            }
         }
         renderControls();
     }
@@ -791,10 +828,15 @@ public final class MainActivity extends Activity {
 
     private void setBusy(final boolean isBusy, final String status) {
         busy = isBusy;
+        if (isBusy) {
+            initializationWarning = null;
+        }
         if (busy) {
             handler.removeCallbacks(sessionTicker);
         }
-        statusText.setText(status);
+        if (statusText != null) {
+            statusText.setText(status);
+        }
         renderControls();
         if (!busy && connected) {
             updateSessionCountdown();
@@ -809,11 +851,16 @@ public final class MainActivity extends Activity {
                 ? "VPN-профиль сохранён на устройстве."
                 : "Профиль будет получен от API при первом подключении.");
         if (!busy) {
-            statusText.setText(connected
-                    ? "ЗАЩИЩЕННОЕ СОЕДИНЕНИЕ АКТИВНО"
-                    : "ЗАЩИЩЕННОЕ СОЕДИНЕНИЕ ОТКЛЮЧЕНО");
-            statusText.setTextColor(connected
-                    ? Color.rgb(0, 230, 118) : Color.rgb(235, 113, 63));
+            if (initializationWarning != null) {
+                statusText.setText(initializationWarning);
+                statusText.setTextColor(Color.rgb(235, 113, 63));
+            } else {
+                statusText.setText(connected
+                        ? "ЗАЩИЩЕННОЕ СОЕДИНЕНИЕ АКТИВНО"
+                        : "ЗАЩИЩЕННОЕ СОЕДИНЕНИЕ ОТКЛЮЧЕНО");
+                statusText.setTextColor(connected
+                        ? Color.rgb(0, 230, 118) : Color.rgb(235, 113, 63));
+            }
         }
         orbLabel.setText(busy ? "ПОДОЖДИТЕ" : connected ? "ЗАЩИЩЕНО" : "НАЖМИТЕ");
         if (orbVisualizedConnected != connected) {
@@ -832,10 +879,26 @@ public final class MainActivity extends Activity {
     }
 
     private String errorMessage(final Exception exception) {
+        return errorMessage((Throwable) exception);
+    }
+
+    private String errorMessage(final Throwable exception) {
         final String message = exception.getMessage();
         return message == null || message.trim().isEmpty()
                 ? exception.getClass().getSimpleName()
                 : message;
+    }
+
+    private void showStartupError(final Throwable error) {
+        initializationWarning = "Не удалось запустить приложение: " + errorMessage(error);
+        statusText = new TextView(this);
+        statusText.setText(initializationWarning);
+        statusText.setTextColor(COLOR_TEXT_PRIMARY);
+        statusText.setTextSize(16);
+        statusText.setGravity(Gravity.CENTER);
+        statusText.setPadding(dp(24), dp(24), dp(24), dp(24));
+        statusText.setBackgroundColor(COLOR_BACKGROUND);
+        setContentView(statusText);
     }
 
 }

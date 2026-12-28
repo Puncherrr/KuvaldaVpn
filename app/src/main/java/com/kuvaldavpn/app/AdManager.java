@@ -30,44 +30,71 @@ final class AdManager {
     private Runnable pendingConnectCompletion;
     private long connectWaitStartedAt;
     private boolean connectCompletionDelivered;
+    private boolean initialized;
+    private String initializationError;
 
-    void init(final Activity activity, final Handler handler, final TextView statusText,
-              final BooleanSupplier vpnConnected) {
+    boolean init(final Activity activity, final Handler handler, final TextView statusText,
+                 final BooleanSupplier vpnConnected) {
         this.activity = activity;
         this.handler = handler;
         this.statusText = statusText;
         this.vpnConnected = vpnConnected;
 
-        final String appId;
         try {
             final ApplicationInfo applicationInfo = activity.getPackageManager()
                     .getApplicationInfo(activity.getPackageName(), PackageManager.GET_META_DATA);
             final Bundle metadata = applicationInfo.metaData;
-            appId = metadata == null ? null : metadata.getString(APP_ID_METADATA_KEY);
-        } catch (PackageManager.NameNotFoundException exception) {
-            throw new IllegalStateException("Start.io application metadata is unavailable.",
-                    exception);
-        }
-        if (appId == null || appId.trim().isEmpty()) {
-            throw new IllegalStateException("Start.io application ID is missing from the manifest.");
-        }
+            final String appId = metadata == null ? null : metadata.getString(APP_ID_METADATA_KEY);
+            if (appId == null || appId.trim().isEmpty()) {
+                throw new IllegalStateException(
+                        "Start.io application ID is missing from the manifest.");
+            }
 
-        StartAppSDK.init(activity, appId, false);
-        StartAppSDK.setTestAdsEnabled(BuildConfig.DEBUG);
-        StartAppAd.disableSplash();
+            StartAppSDK.init(activity, appId, false);
+            StartAppSDK.setTestAdsEnabled(BuildConfig.DEBUG);
+            StartAppAd.disableSplash();
+            initialized = true;
+            initializationError = null;
+            return true;
+        } catch (Exception | LinkageError error) {
+            initialized = false;
+            initializationError = "Реклама недоступна: " + errorMessage(error);
+            if (statusText != null) {
+                statusText.setText(initializationError);
+            }
+            return false;
+        }
     }
 
-    void preloadAds() {
-        if (activity == null || vpnConnected.getAsBoolean()) {
-            return;
+    String getInitializationError() {
+        return initializationError;
+    }
+
+    boolean preloadAds() {
+        if (!initialized || activity == null || vpnConnected.getAsBoolean()) {
+            return initialized;
         }
-        connectAd = new StartAppAd(activity);
-        rewardedAd = new StartAppAd(activity);
-        connectAd.loadAd(StartAppAd.AdMode.AUTOMATIC);
-        rewardedAd.loadAd(StartAppAd.AdMode.REWARDED_VIDEO);
+        try {
+            connectAd = new StartAppAd(activity);
+            rewardedAd = new StartAppAd(activity);
+            connectAd.loadAd(StartAppAd.AdMode.AUTOMATIC);
+            rewardedAd.loadAd(StartAppAd.AdMode.REWARDED_VIDEO);
+            return true;
+        } catch (Exception | LinkageError error) {
+            initialized = false;
+            initializationError = "Реклама недоступна: " + errorMessage(error);
+            if (statusText != null) {
+                statusText.setText(initializationError);
+            }
+            return false;
+        }
     }
 
     void showConnectInterstitial(final Runnable onComplete) {
+        if (!initialized) {
+            onComplete.run();
+            return;
+        }
         if (pendingConnectCompletion != null) {
             return;
         }
@@ -146,6 +173,10 @@ final class AdManager {
     }
 
     void showRewardedVideo(final Runnable onReward) {
+        if (!initialized) {
+            onReward.run();
+            return;
+        }
         if (rewardedAd == null || !rewardedAd.isReady()) {
             onReward.run();
             preloadAds();
@@ -181,11 +212,19 @@ final class AdManager {
 
     void release() {
         cancelConnectCheck();
+        initialized = false;
         activity = null;
         statusText = null;
         handler = null;
         connectAd = null;
         rewardedAd = null;
         pendingConnectCompletion = null;
+    }
+
+    private String errorMessage(final Throwable error) {
+        final String message = error.getMessage();
+        return message == null || message.trim().isEmpty()
+                ? error.getClass().getSimpleName()
+                : message;
     }
 }
