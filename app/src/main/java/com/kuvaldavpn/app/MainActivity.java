@@ -54,9 +54,11 @@ import java.util.concurrent.Executors;
 public final class MainActivity extends Activity {
     private static final String PREFERENCES_FILE = "vpn_identity";
     private static final String INSTALLATION_ID_KEY = "installation_id";
+    private static final String PROFILE_CACHE_VERSION_KEY = "profile_cache_version";
     private static final String SESSION_EXPIRES_AT_KEY = "session_expires_at";
     private static final String PROFILE_FILE = "vpn-profile.conf";
     private static final String TEMP_PROFILE_FILE = "vpn-profile.conf.tmp";
+    private static final int PROFILE_CACHE_VERSION = 2;
     private static final int REQUEST_VPN_PERMISSION = 2;
     private static final int REQUEST_ROUTE_VPN_PERMISSION = 3;
     private static final int MAX_RESPONSE_BYTES = 80 * 1024;
@@ -115,6 +117,7 @@ public final class MainActivity extends Activity {
     private boolean connectFlowPending;
     private String initializationWarning;
     private boolean uiInitializationFailed;
+    private String adDebugStatus;
 
     private final Runnable sessionTicker = new Runnable() {
         @Override
@@ -145,7 +148,7 @@ public final class MainActivity extends Activity {
             createLayout();
 
             try {
-                if (!adManager.init(this)) {
+                if (!adManager.init(this, this::setAdDebugStatus)) {
                     initializationWarning = adManager.getInitializationError();
                 }
             } catch (Exception | LinkageError error) {
@@ -539,13 +542,12 @@ public final class MainActivity extends Activity {
 
     private Config getOrFetchProfile() throws IOException, JSONException, BadConfigException {
         final File profileFile = profileFile();
-        if (profileFile.isFile()) {
+        final SharedPreferences preferences =
+                getSharedPreferences(PREFERENCES_FILE, MODE_PRIVATE);
+        if (profileFile.isFile()
+                && preferences.getInt(PROFILE_CACHE_VERSION_KEY, 0) == PROFILE_CACHE_VERSION) {
             try (InputStream input = new FileInputStream(profileFile)) {
-                final byte[] profile = readLimited(input);
-                final String profileText = new String(profile, StandardCharsets.UTF_8);
-                if (!profileText.contains("\nJc = ")) {
-                    return parseProfile(profile);
-                }
+                return parseProfile(readLimited(input));
             }
         }
 
@@ -699,6 +701,10 @@ public final class MainActivity extends Activity {
         } finally {
             Files.deleteIfExists(temporaryFile.toPath());
         }
+        getSharedPreferences(PREFERENCES_FILE, MODE_PRIVATE)
+                .edit()
+                .putInt(PROFILE_CACHE_VERSION_KEY, PROFILE_CACHE_VERSION)
+                .apply();
     }
 
     private File profileFile() {
@@ -877,19 +883,26 @@ public final class MainActivity extends Activity {
                 ? "VPN-профиль сохранён на устройстве."
                 : "Профиль будет получен от API при первом подключении.");
         if (!busy) {
+            final String connectionStatus;
+            final int statusColor;
             if (initializationWarning != null) {
-                statusText.setText(initializationWarning);
-                statusText.setTextColor(Color.rgb(235, 113, 63));
+                connectionStatus = initializationWarning;
+                statusColor = Color.rgb(235, 113, 63);
             } else if (connectFlowPending) {
-                statusText.setText("Подготовка защищенного канала...");
-                statusText.setTextColor(COLOR_TEXT_SECONDARY);
+                connectionStatus = "Подготовка защищенного канала...";
+                statusColor = COLOR_TEXT_SECONDARY;
             } else {
-                statusText.setText(connected
+                connectionStatus = connected
                         ? "ЗАЩИЩЕННОЕ СОЕДИНЕНИЕ АКТИВНО"
-                        : "ЗАЩИЩЕННОЕ СОЕДИНЕНИЕ ОТКЛЮЧЕНО");
-                statusText.setTextColor(connected
-                        ? Color.rgb(0, 230, 118) : Color.rgb(235, 113, 63));
+                        : "ЗАЩИЩЕННОЕ СОЕДИНЕНИЕ ОТКЛЮЧЕНО";
+                statusColor = connected
+                        ? Color.rgb(0, 230, 118) : Color.rgb(235, 113, 63);
             }
+            final String visibleStatus = BuildConfig.DEBUG && adDebugStatus != null
+                    ? connectionStatus + "\n" + adDebugStatus
+                    : connectionStatus;
+            statusText.setText(visibleStatus);
+            statusText.setTextColor(statusColor);
         }
         orbLabel.setText(busy ? "ПОДОЖДИТЕ" : connected ? "ЗАЩИЩЕНО" : "НАЖМИТЕ");
         if (orbVisualizedConnected != connected) {
@@ -929,6 +942,16 @@ public final class MainActivity extends Activity {
         statusText.setPadding(dp(24), dp(24), dp(24), dp(24));
         statusText.setBackgroundColor(COLOR_BACKGROUND);
         setContentView(statusText);
+    }
+
+    private void setAdDebugStatus(final String status) {
+        if (!BuildConfig.DEBUG) {
+            return;
+        }
+        runOnUiThread(() -> {
+            adDebugStatus = status;
+            renderControls();
+        });
     }
 
 }
