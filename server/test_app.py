@@ -10,15 +10,16 @@ import app
 
 
 class WarpConfigTests(unittest.TestCase):
-    @patch("app.random.choice", side_effect=["162.159.192", 4500])
-    @patch("app.random.randint", return_value=17)
     @patch("app.urllib.request.urlopen")
     def test_generated_config_has_ipv4_awg_settings_and_alternative_endpoint(
-            self, urlopen, choose_octet, choose_endpoint_values):
+            self, urlopen):
         response = {
             "config": {
                 "interface": {"addresses": {"v4": "172.16.0.2"}},
-                "peers": [{"public_key": "warp-public-key"}],
+                "peers": [{
+                    "public_key": "warp-public-key",
+                    "endpoint": {"host": "engage.cloudflareclient.com:2408"},
+                }],
             }
         }
         urlopen.return_value.__enter__.return_value = io.BytesIO(
@@ -33,18 +34,11 @@ class WarpConfigTests(unittest.TestCase):
         self.assertNotIn("::/0", profile)
         self.assertNotIn("/128", profile)
         self.assertIn("MTU = 1340\n", profile)
-        self.assertIn("Jc = 4\n", profile)
-        self.assertIn("Jmin = 30\n", profile)
-        self.assertIn("Jmax = 60\n", profile)
-        self.assertIn("S1 = 0\nS2 = 0\n", profile)
-        self.assertIn("H1 = 1\nH2 = 2\nH3 = 3\nH4 = 4\n", profile)
-        self.assertIn("PersistentKeepalive = 15\n", profile)
-        self.assertIn("Endpoint = 162.159.192.17:4500\n", profile)
-        choose_octet.assert_called_once_with(2, 250)
-        self.assertEqual(choose_endpoint_values.call_args_list, [
-            unittest.mock.call(app.WARP_ENDPOINT_PREFIXES),
-            unittest.mock.call(app.WARP_ENDPOINT_PORTS),
-        ])
+        self.assertIn("PersistentKeepalive = 25\n", profile)
+        self.assertIn("Endpoint = engage.cloudflareclient.com:2408\n", profile)
+        self.assertNotIn("Jc =", profile)
+        self.assertNotIn("Jmin =", profile)
+        self.assertNotIn("H1 =", profile)
 
 
 def settings(directory, rate_limit=2):
@@ -78,6 +72,22 @@ class ProvisionerTests(unittest.TestCase):
         self.assertEqual(second_status, 200)
         self.assertEqual(first["profile"], second["profile"])
         generate.assert_called_once_with()
+
+    @patch("app.generate_warp_awg_config", side_effect=[
+        "[Interface]\nPrivateKey = old\nJc = 4\n",
+        "[Interface]\nPrivateKey = refreshed\n",
+    ])
+    def test_existing_legacy_awg_profile_is_migrated(self, generate):
+        installation_id = str(uuid4())
+        self.provisioner.provision(
+            installation_id, "192.0.2.1", now=100000)
+
+        status, migrated = self.provisioner.provision(
+            installation_id, "192.0.2.1", now=100001)
+
+        self.assertEqual(status, 200)
+        self.assertEqual(migrated["profile"], "[Interface]\nPrivateKey = refreshed\n")
+        self.assertEqual(generate.call_count, 2)
 
     @patch("app.generate_warp_awg_config",
            side_effect=["[Interface]\nPrivateKey = first\n",

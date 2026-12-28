@@ -4,7 +4,6 @@ import hmac
 import ipaddress
 import json
 import os
-import random
 import sqlite3
 import time
 import urllib.error
@@ -19,18 +18,6 @@ from cryptography.hazmat.primitives.asymmetric import x25519
 
 MAX_REQUEST_BYTES = 4096
 WARP_REGISTRATION_URL = "https://api.cloudflareclient.com/v0a2158/reg"
-WARP_ENDPOINT_PREFIXES = [
-    "162.159.192",
-    "162.159.193",
-    "162.159.195",
-    "188.114.96",
-    "188.114.97",
-    "188.114.98",
-    "188.114.99",
-]
-WARP_ENDPOINT_PORTS = [500, 1701, 4500, 854, 908, 1070, 2371, 3854]
-
-
 class ApiError(Exception):
     def __init__(self, status, message):
         super().__init__(message)
@@ -112,40 +99,28 @@ def generate_warp_awg_config():
 
     try:
         v4 = payload["config"]["interface"]["addresses"]["v4"]
-        peer_public_key = payload["config"]["peers"][0]["public_key"]
+        peer = payload["config"]["peers"][0]
+        peer_public_key = peer["public_key"]
+        endpoint = peer["endpoint"]["host"]
     except (KeyError, IndexError, TypeError):
         raise ApiError(503, "Cloudflare WARP returned an invalid configuration.") from None
 
     if not all(isinstance(value, str) and value.strip()
-               for value in (v4, peer_public_key)):
+               for value in (v4, peer_public_key, endpoint)):
         raise ApiError(503, "Cloudflare WARP returned an invalid configuration.")
 
-    endpoint = "{}.{}:{}".format(
-        random.choice(WARP_ENDPOINT_PREFIXES),
-        random.randint(2, 250),
-        random.choice(WARP_ENDPOINT_PORTS),
-    )
     return (
         "[Interface]\n"
         f"PrivateKey = {private_key_b64}\n"
         f"Address = {v4}/32\n"
         "DNS = 1.1.1.1\n"
         "MTU = 1340\n"
-        "Jc = 4\n"
-        "Jmin = 30\n"
-        "Jmax = 60\n"
-        "S1 = 0\n"
-        "S2 = 0\n"
-        "H1 = 1\n"
-        "H2 = 2\n"
-        "H3 = 3\n"
-        "H4 = 4\n"
         "\n"
         "[Peer]\n"
         f"PublicKey = {peer_public_key}\n"
         "AllowedIPs = 0.0.0.0/0\n"
         f"Endpoint = {endpoint}\n"
-        "PersistentKeepalive = 15\n"
+        "PersistentKeepalive = 25\n"
     )
 
 
@@ -209,6 +184,13 @@ class Provisioner:
                 ).fetchone()
             if existing:
                 profile = existing["config"]
+                if "Jc = " in profile:
+                    profile = generate_warp_awg_config()
+                    connection.execute(
+                        "UPDATE assignments SET config = ?, assigned_at = ? "
+                        "WHERE installation_id = ?",
+                        (profile, now, installation_id),
+                    )
                 status = 200
             else:
                 recent_count = connection.execute(

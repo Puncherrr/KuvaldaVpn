@@ -541,7 +541,11 @@ public final class MainActivity extends Activity {
         final File profileFile = profileFile();
         if (profileFile.isFile()) {
             try (InputStream input = new FileInputStream(profileFile)) {
-                return parseProfile(readLimited(input));
+                final byte[] profile = readLimited(input);
+                final String profileText = new String(profile, StandardCharsets.UTF_8);
+                if (!profileText.contains("\nJc = ")) {
+                    return parseProfile(profile);
+                }
             }
         }
 
