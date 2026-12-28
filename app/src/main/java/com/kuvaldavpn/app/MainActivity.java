@@ -15,6 +15,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.TransitionDrawable;
 import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.FrameLayout;
@@ -104,6 +105,7 @@ public final class MainActivity extends Activity {
     private TextView timerText;
     private TextView orbLabel;
     private TextView toggleKnob;
+    private TextView adStatusText;
     private FrameLayout toggleTrackView;
     private FrameLayout connectOrb;
     private Button extendSessionButton;
@@ -117,7 +119,7 @@ public final class MainActivity extends Activity {
     private boolean connectFlowPending;
     private String initializationWarning;
     private boolean uiInitializationFailed;
-    private String adDebugStatus;
+    private String connectionError;
 
     private final Runnable sessionTicker = new Runnable() {
         @Override
@@ -387,6 +389,14 @@ public final class MainActivity extends Activity {
                         requestVpnPermission(this::refreshRoute)));
         layout.addView(refreshRouteButton, bottomButtonParams());
 
+        adStatusText = new TextView(this);
+        adStatusText.setTextSize(10);
+        adStatusText.setTextColor(COLOR_TEXT_SECONDARY);
+        adStatusText.setGravity(Gravity.CENTER);
+        adStatusText.setPadding(0, dp(8), 0, dp(4));
+        adStatusText.setVisibility(BuildConfig.DEBUG ? View.VISIBLE : View.GONE);
+        layout.addView(adStatusText, matchWrap());
+
         final ScrollView scrollView = new ScrollView(this);
         scrollView.setFillViewport(true);
         scrollView.addView(layout, new ScrollView.LayoutParams(
@@ -518,6 +528,7 @@ public final class MainActivity extends Activity {
     }
 
     private void connect() {
+        connectionError = null;
         setBusy(true, "Получение профиля и подключение...");
         EXECUTOR.execute(() -> {
             try {
@@ -526,6 +537,7 @@ public final class MainActivity extends Activity {
                 ensureSessionActive();
                 runOnUiThread(() -> {
                     connected = true;
+                    connectionError = null;
                     sessionExpirationDisconnectPending = false;
                     setBusy(false, "Подключено");
                     renderControls();
@@ -533,7 +545,9 @@ public final class MainActivity extends Activity {
             } catch (Exception exception) {
                 runOnUiThread(() -> {
                     connected = false;
-                    setBusy(false, "Не удалось подключиться: " + errorMessage(exception));
+                    connectionError = connectionFailureMessage(
+                            "Не удалось подключиться", exception);
+                    setBusy(false, connectionError);
                     renderControls();
                 });
             }
@@ -712,6 +726,7 @@ public final class MainActivity extends Activity {
     }
 
     private void refreshRoute() {
+        connectionError = null;
         setBusy(true, "Смена сервера и обновление маршрута...");
         EXECUTOR.execute(() -> {
             try {
@@ -728,6 +743,7 @@ public final class MainActivity extends Activity {
                 ensureSessionActive();
                 runOnUiThread(() -> {
                     connected = true;
+                    connectionError = null;
                     sessionExpirationDisconnectPending = false;
                     setBusy(false, "Подключено");
                     renderControls();
@@ -739,16 +755,18 @@ public final class MainActivity extends Activity {
                 } catch (Exception stateException) {
                     runOnUiThread(() -> {
                         connected = false;
-                        setBusy(false, "Не удалось обновить маршрут: "
-                                + errorMessage(exception));
+                        connectionError = connectionFailureMessage(
+                                "Не удалось обновить маршрут", exception);
+                        setBusy(false, connectionError);
                         renderControls();
                     });
                     return;
                 }
                 runOnUiThread(() -> {
                     connected = tunnelIsUp;
-                    setBusy(false, "Не удалось обновить маршрут: "
-                            + errorMessage(exception));
+                    connectionError = connectionFailureMessage(
+                            "Не удалось обновить маршрут", exception);
+                    setBusy(false, connectionError);
                     renderControls();
                 });
             }
@@ -851,7 +869,7 @@ public final class MainActivity extends Activity {
         if (!busy) {
             if (connected) {
                 updateSessionCountdown();
-            } else {
+            } else if (connectionError == null) {
                 statusText.setText("Отключено");
             }
         }
@@ -885,7 +903,10 @@ public final class MainActivity extends Activity {
         if (!busy) {
             final String connectionStatus;
             final int statusColor;
-            if (initializationWarning != null) {
+            if (connectionError != null) {
+                connectionStatus = connectionError;
+                statusColor = Color.rgb(235, 113, 63);
+            } else if (initializationWarning != null) {
                 connectionStatus = initializationWarning;
                 statusColor = Color.rgb(235, 113, 63);
             } else if (connectFlowPending) {
@@ -898,10 +919,7 @@ public final class MainActivity extends Activity {
                 statusColor = connected
                         ? Color.rgb(0, 230, 118) : Color.rgb(235, 113, 63);
             }
-            final String visibleStatus = BuildConfig.DEBUG && adDebugStatus != null
-                    ? connectionStatus + "\n" + adDebugStatus
-                    : connectionStatus;
-            statusText.setText(visibleStatus);
+            statusText.setText(connectionStatus);
             statusText.setTextColor(statusColor);
         }
         orbLabel.setText(busy ? "ПОДОЖДИТЕ" : connected ? "ЗАЩИЩЕНО" : "НАЖМИТЕ");
@@ -949,9 +967,18 @@ public final class MainActivity extends Activity {
             return;
         }
         runOnUiThread(() -> {
-            adDebugStatus = status;
-            renderControls();
+            if (adStatusText != null) {
+                adStatusText.setText("Ad status: " + status);
+            }
         });
+    }
+
+    private String connectionFailureMessage(final String prefix,
+                                            final Exception exception) {
+        final String message = prefix + ": " + errorMessage(exception);
+        return BuildConfig.DEBUG
+                ? message + "\nVPN API: " + BuildConfig.VPN_API_BASE_URL
+                : message;
     }
 
 }

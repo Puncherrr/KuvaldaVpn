@@ -49,6 +49,7 @@ class WarpConfigTests(unittest.TestCase):
         self.assertIn("H1 = 1\nH2 = 2\nH3 = 3\nH4 = 4\n", profile)
         self.assertIn("PersistentKeepalive = 15\n", profile)
         self.assertIn("Endpoint = 162.159.192.17:4500\n", profile)
+        self.assertNotIn("cloudflareclient.com", profile)
         choose_octet.assert_called_once_with(2, 250)
         self.assertEqual(choose_endpoint_values.call_args_list, [
             unittest.mock.call(app.WARP_ENDPOINT_PREFIXES),

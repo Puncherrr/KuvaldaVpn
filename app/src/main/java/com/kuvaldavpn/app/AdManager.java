@@ -84,7 +84,11 @@ final class AdManager {
 
             @Override
             public void onFailedToReceiveAd(final Ad ad) {
-                publishDebugStatus("Start.io: не удалось загрузить рекламу");
+                final String message = ad.getErrorMessage();
+                publishDebugStatus("Start.io: не удалось загрузить рекламу"
+                        + (message == null || message.trim().isEmpty()
+                        ? ""
+                        : " — " + message));
             }
         };
     }
