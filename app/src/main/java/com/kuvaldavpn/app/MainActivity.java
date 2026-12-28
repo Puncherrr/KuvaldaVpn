@@ -3,10 +3,15 @@ package com.kuvaldavpn.app;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.Typeface;
 import android.net.VpnService;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.graphics.drawable.GradientDrawable;
+import android.view.Gravity;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -41,6 +46,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
@@ -55,6 +63,22 @@ public final class MainActivity extends Activity {
     private static final int REQUEST_VPN_PERMISSION = 2;
     private static final int MAX_RESPONSE_BYTES = 80 * 1024;
     private static final long SESSION_DURATION_MILLIS = 2 * 60 * 60 * 1000L;
+    private static final int COLOR_BACKGROUND = Color.rgb(18, 18, 18);
+    private static final int COLOR_SURFACE = Color.rgb(30, 30, 30);
+    private static final int COLOR_ACCENT = Color.rgb(0, 188, 212);
+    private static final int COLOR_TEXT_PRIMARY = Color.rgb(245, 245, 245);
+    private static final int COLOR_TEXT_SECONDARY = Color.rgb(176, 176, 176);
+    private static final List<String> SPLIT_TUNNEL_PACKAGES = Arrays.asList(
+            "ru.sberbankmobile",
+            "com.idamob.tinkoff.android",
+            "ru.vtb24.mobilebanking.android",
+            "ru.alfabank.mobile.android",
+            "ru.gosuslugi.main",
+            "ru.ozon.app.android",
+            "com.wildberries.ru",
+            "ru.yandex.taxi",
+            "ru.kinopoisk",
+            "ru.vk.android");
 
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -79,7 +103,6 @@ public final class MainActivity extends Activity {
     private TextView profileText;
     private TextView statusText;
     private Button connectButton;
-    private Button disconnectButton;
     private Button extendSessionButton;
     private Button refreshRouteButton;
     private Runnable pendingVpnAction;
@@ -109,6 +132,9 @@ public final class MainActivity extends Activity {
     @Override
     protected void onCreate(final Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        getWindow().setStatusBarColor(COLOR_BACKGROUND);
+        getWindow().setNavigationBarColor(COLOR_BACKGROUND);
+        getWindow().getDecorView().setSystemUiVisibility(0);
         adManager.init(this);
         adManager.preloadAds();
         createLayout();
@@ -174,43 +200,61 @@ public final class MainActivity extends Activity {
         final LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
         layout.setPadding(padding, padding, padding, padding);
+        layout.setBackgroundColor(COLOR_BACKGROUND);
 
         final TextView title = new TextView(this);
         title.setText("Kuvalda VPN");
-        title.setTextSize(26);
+        title.setTextSize(28);
+        title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        title.setTextColor(COLOR_TEXT_PRIMARY);
+        title.setGravity(Gravity.CENTER);
         layout.addView(title, matchWrap());
 
         final TextView description = new TextView(this);
         description.setText("Подключение по выданному VPN-профилю.");
         description.setTextSize(16);
-        description.setPadding(0, dp(8), 0, dp(20));
+        description.setTextColor(COLOR_TEXT_SECONDARY);
+        description.setGravity(Gravity.CENTER);
+        description.setPadding(0, dp(10), 0, dp(24));
         layout.addView(description, matchWrap());
 
         profileText = new TextView(this);
-        profileText.setTextSize(16);
+        profileText.setTextSize(14);
+        profileText.setTextColor(COLOR_TEXT_SECONDARY);
+        profileText.setGravity(Gravity.CENTER);
         layout.addView(profileText, matchWrap());
 
         statusText = new TextView(this);
-        statusText.setTextSize(16);
-        statusText.setPadding(0, dp(16), 0, dp(16));
+        statusText.setTextSize(18);
+        statusText.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        statusText.setTextColor(COLOR_ACCENT);
+        statusText.setGravity(Gravity.CENTER);
+        statusText.setPadding(0, dp(24), 0, dp(24));
         layout.addView(statusText, matchWrap());
 
         connectButton = createButton("Подключить");
-        connectButton.setOnClickListener(view ->
+        connectButton.setTextSize(20);
+        connectButton.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        connectButton.setTextColor(Color.WHITE);
+        connectButton.setMinHeight(dp(72));
+        connectButton.setElevation(dp(4));
+        connectButton.setBackground(roundedBackground(COLOR_ACCENT, 24));
+        connectButton.setOnClickListener(view -> {
+            if (connected) {
+                disconnect();
+            } else {
                 adManager.showConnectInterstitial(() ->
-                        requestVpnPermission(this::connect)));
+                        requestVpnPermission(this::connect));
+            }
+        });
         layout.addView(connectButton, matchWrap());
 
-        disconnectButton = createButton("Отключить");
-        disconnectButton.setOnClickListener(view -> disconnect());
-        layout.addView(disconnectButton, matchWrap());
-
-        extendSessionButton = createButton("Продлить на 2 часа (Видео)");
+        extendSessionButton = createButton("Добавить +2 часа (Смотреть видео)");
         extendSessionButton.setOnClickListener(view ->
                 adManager.showRewardedVideo(this::extendSession));
         layout.addView(extendSessionButton, matchWrap());
 
-        refreshRouteButton = createButton("Сменить сервер / Обновить маршрут");
+        refreshRouteButton = createButton("Сменить маршрут (Ускорить YouTube)");
         refreshRouteButton.setOnClickListener(view ->
                 adManager.showRewardedVideo(() ->
                         requestVpnPermission(this::refreshRoute)));
@@ -227,7 +271,19 @@ public final class MainActivity extends Activity {
     private Button createButton(final String text) {
         final Button button = new Button(this);
         button.setText(text);
+        button.setAllCaps(false);
+        button.setTextColor(COLOR_TEXT_PRIMARY);
+        button.setTextSize(15);
+        button.setBackground(roundedBackground(COLOR_SURFACE, 16));
+        button.setPadding(dp(16), dp(10), dp(16), dp(10));
         return button;
+    }
+
+    private GradientDrawable roundedBackground(final int color, final int radiusDp) {
+        final GradientDrawable background = new GradientDrawable();
+        background.setColor(color);
+        background.setCornerRadius(dp(radiusDp));
+        return background;
     }
 
     private LinearLayout.LayoutParams matchWrap() {
@@ -373,7 +429,29 @@ public final class MainActivity extends Activity {
     }
 
     private Config parseProfile(final byte[] profile) throws IOException, BadConfigException {
-        return Config.parse(new ByteArrayInputStream(profile));
+        String configText = new String(profile, StandardCharsets.UTF_8);
+        final List<String> installedPackages = new ArrayList<>();
+        final PackageManager packageManager = getPackageManager();
+        for (final String packageName : SPLIT_TUNNEL_PACKAGES) {
+            try {
+                packageManager.getPackageInfo(packageName, 0);
+                installedPackages.add(packageName);
+            } catch (PackageManager.NameNotFoundException ignored) {
+                // Only exclude apps that are installed on this device.
+            }
+        }
+        if (!installedPackages.isEmpty()) {
+            final int interfaceHeader = configText.indexOf("[Interface]");
+            if (interfaceHeader >= 0) {
+                final int lineEnd = configText.indexOf('\n', interfaceHeader);
+                final int insertionPoint = lineEnd >= 0 ? lineEnd + 1 : configText.length();
+                final String excludedApplications = String.join(", ", installedPackages);
+                configText = configText.substring(0, insertionPoint)
+                        + "ExcludedApplications = " + excludedApplications + "\n"
+                        + configText.substring(insertionPoint);
+            }
+        }
+        return Config.parse(new ByteArrayInputStream(configText.getBytes(StandardCharsets.UTF_8)));
     }
 
     private byte[] readLimited(final InputStream input) throws IOException {
@@ -581,8 +659,9 @@ public final class MainActivity extends Activity {
         profileText.setText(profileFile().isFile()
                 ? "VPN-профиль сохранён на устройстве."
                 : "Профиль будет получен от API при первом подключении.");
-        connectButton.setEnabled(!busy && !connected);
-        disconnectButton.setEnabled(!busy && connected);
+        connectButton.setText(connected ? "Отключить" : "Подключить");
+        connectButton.setEnabled(!busy);
+        connectButton.setAlpha(busy ? 0.6f : 1.0f);
         extendSessionButton.setEnabled(
                 !busy && connected && !sessionExpirationDisconnectPending);
         refreshRouteButton.setEnabled(!busy);

@@ -130,7 +130,7 @@ def generate_warp_awg_config():
         f"PrivateKey = {private_key_b64}\n"
         f"Address = {v4}/32\n"
         "DNS = 1.1.1.1\n"
-        "MTU = 1360\n"
+        "MTU = 1340\n"
         "Jc = 4\n"
         "Jmin = 30\n"
         "Jmax = 60\n"
@@ -145,7 +145,7 @@ def generate_warp_awg_config():
         f"PublicKey = {peer_public_key}\n"
         "AllowedIPs = 0.0.0.0/0\n"
         f"Endpoint = {endpoint}\n"
-        "PersistentKeepalive = 25\n"
+        "PersistentKeepalive = 15\n"
     )
 
 
